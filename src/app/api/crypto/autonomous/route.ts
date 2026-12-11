@@ -1,0 +1,132 @@
+import { NextResponse } from "next/server";
+import { getCryptoDb } from "@/lib/crypto/db/client";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
+import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
+import { trainOnlineMlModel } from "@/lib/crypto/quant/online-ml";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+function loadRecentCycles(db: ReturnType<typeof getCryptoDb>) {
+  return db
+    .prepare("SELECT * FROM paper_ai_agent_cycles ORDER BY id DESC LIMIT 15")
+    .all()
+    .map((r: unknown) => {
+      const row = r as Record<string, unknown>;
+      return {
+        ...row,
+        decisions: typeof row.decisions_json === "string" ? JSON.parse(row.decisions_json) : [],
+        actions: typeof row.actions_json === "string" ? JSON.parse(row.actions_json) : [],
+      };
+    });
+}
+
+export async function GET() {
+  try {
+    const db = getCryptoDb();
+    const ml = trainOnlineMlModel(db);
+    return NextResponse.json({
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      cycles: loadRecentCycles(db),
+      mlSummary: {
+        trainedSamples: ml.trainedSamples,
+        totalRecorded: ml.totalRecorded,
+        liveAccuracyPct: ml.liveAccuracyPct,
+        mistakesCount: ml.mistakesCount,
+        featureWeights: ml.featureWeights,
+        recentMistakes: ml.recentMistakes,
+      },
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Erreur état agent autonome" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(req: Request) {
+  let preferredBrain: "AUTO" | "CODEX" | "GEMINI" | "QUANT" = "AUTO";
+  let startFresh100 = false;
+
+  try {
+    const body = await req.json();
+    if (["AUTO", "CODEX", "GEMINI", "QUANT"].includes(body?.preferredBrain)) {
+      preferredBrain = body.preferredBrain;
+    }
+    if (body?.startFresh100 === true) startFresh100 = true;
+  } catch {
+    // defaults
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event: string, data: unknown) => {
+        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+
+      try {
+        await hydrateCryptoDbFromCloud();
+        const db = getCryptoDb();
+        if (startFresh100) {
+          send("progress", { step: "reset", detail: "Réinitialisation du portefeuille virtuel à 100,00 $ (partie double)...", pct: 5 });
+          resetPaperPortfolio(db, 100);
+        }
+
+        const report = await runAutonomousAiTradingCycle(db, {
+          preferredBrain,
+          onProgress: (ev) => send("progress", ev),
+        });
+        await persistCryptoDbToCloud(db);
+
+        const resetRow = db
+          .prepare(
+            `SELECT MAX(created_at) AS since_at FROM paper_ledger_entries
+             WHERE entry_type IN ('INITIAL_VIRTUAL_SEED', 'PAPER_RESET')`
+          )
+          .get() as { since_at: string | null };
+        const sinceAt = resetRow?.since_at ?? "1970-01-01T00:00:00.000Z";
+
+        const equityHistory = db
+          .prepare(
+            `SELECT recorded_at AS recordedAt, total_equity_usd AS totalEquityUsd,
+                    profit_usd AS profitUsd, profit_pct AS profitPct, market_regime AS regime
+             FROM paper_equity_history
+             WHERE recorded_at >= ?
+             ORDER BY id DESC LIMIT 120`
+          )
+          .all(sinceAt)
+          .reverse();
+
+        const ml = trainOnlineMlModel(db);
+        send("result", {
+          ...report,
+          equityHistory,
+          cycles: loadRecentCycles(db),
+          mlSummary: {
+            trainedSamples: ml.trainedSamples,
+            totalRecorded: ml.totalRecorded,
+            liveAccuracyPct: ml.liveAccuracyPct,
+            mistakesCount: ml.mistakesCount,
+            featureWeights: ml.featureWeights,
+            recentMistakes: ml.recentMistakes,
+          },
+        });
+      } catch (err) {
+        send("error", { error: err instanceof Error ? err.message : "Erreur cycle agent autonome" });
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    },
+  });
+}

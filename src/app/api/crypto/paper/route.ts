@@ -1,0 +1,75 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { getCryptoDb } from "@/lib/crypto/db/client";
+import { executePaperOrder, resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
+import { buildScienceSnapshot, getAssetRow } from "@/lib/crypto/analysis";
+import { getCryptoBars } from "@/lib/crypto/providers/market";
+
+export const dynamic = "force-dynamic";
+
+const OrderSchema = z.object({
+  action: z.literal("order"),
+  clientRequestId: z.string().min(6).max(120),
+  assetKey: z.string().min(3),
+  side: z.enum(["BUY", "SELL"]),
+  orderType: z.enum(["MARKET", "LIMIT"]).default("MARKET"),
+  notionalUsd: z.number().positive().max(1_000_000),
+  limitPriceUsd: z.number().positive().nullable().optional(),
+  stopLossUsd: z.number().positive().nullable().optional(),
+  takeProfitUsd: z.number().positive().nullable().optional(),
+  emotionalTag: z.enum(["CALME", "PEUR", "FOMO", "IMPULSION"]).default("CALME"),
+  riskProfile: z.enum(["PRUDENT", "CONVEXITY"]).default("PRUDENT"),
+  rationale: z.string().max(500).optional(),
+});
+const ResetSchema = z.object({ action: z.literal("reset"), capitalUsd: z.number().min(50).max(1_000_000) });
+
+export async function POST(req: Request) {
+  try {
+    const body = await req.json();
+    const db = getCryptoDb();
+
+    if (body?.action === "reset") {
+      const { capitalUsd } = ResetSchema.parse(body);
+      resetPaperPortfolio(db, capitalUsd);
+      return NextResponse.json({ ok: true, message: `Portefeuille virtuel réinitialisé à ${capitalUsd} $.` });
+    }
+
+    const o = OrderSchema.parse(body);
+    const asset = getAssetRow(db, o.assetKey);
+    if (!asset) throw new Error("Crypto inconnue : ajoute-la d'abord à la watchlist.");
+    const bars = getCryptoBars(db, o.assetKey, "1d", 30);
+    const last = bars[bars.length - 1];
+    const price = asset.last_price_usd ?? last?.close;
+    if (!price) throw new Error("Prix indisponible : synchronise cette crypto.");
+
+    // Realistic slippage inputs from causal data
+    const snap = buildScienceSnapshot(db, o.assetKey);
+    const dailyVol = snap ? snap.volatility.value.garchAnnualized / Math.sqrt(365) : 0.04;
+    const adv =
+      bars.length > 0 ? bars.slice(-20).reduce((a, b) => a + b.volume * b.close, 0) / Math.min(20, bars.length) : 5_000_000;
+
+    const res = executePaperOrder(db, {
+      clientRequestId: o.clientRequestId,
+      assetKey: o.assetKey,
+      symbol: asset.symbol,
+      side: o.side,
+      orderType: o.orderType,
+      notionalUsd: o.notionalUsd,
+      currentPriceUsd: price,
+      limitPriceUsd: o.limitPriceUsd ?? null,
+      stopLossUsd: o.stopLossUsd ?? null,
+      takeProfitUsd: o.takeProfitUsd ?? null,
+      dailyVol,
+      advUsd: adv,
+      regime: snap?.regime.value.regime,
+      emotionalTag: o.emotionalTag,
+      riskProfile: o.riskProfile,
+      rationale: o.rationale,
+    });
+    return NextResponse.json({ ok: true, ...res });
+  } catch (err) {
+    const msg =
+      err instanceof z.ZodError ? err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") : err instanceof Error ? err.message : "Erreur ordre";
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}

@@ -1,0 +1,176 @@
+import crypto from "crypto";
+import Database from "better-sqlite3";
+import Parser from "rss-parser";
+import { withCryptoTransaction } from "../db/client";
+
+const rssParser = new Parser({
+  timeout: 12000,
+  headers: {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    Accept: "application/rss+xml, application/xml, text/xml, */*",
+  },
+});
+
+export const CRYPTO_NEWS_SOURCES: Array<{
+  name: string;
+  url: string;
+  tier: "CANONICAL" | "SECONDARY" | "OPTIONAL";
+  limit: number;
+}> = [
+  {
+    name: "CoinDesk",
+    url: "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    tier: "CANONICAL",
+    limit: 15,
+  },
+  {
+    name: "Cointelegraph",
+    url: "https://cointelegraph.com/rss",
+    tier: "OPTIONAL",
+    limit: 15,
+  },
+  {
+    name: "Decrypt",
+    url: "https://decrypt.co/feed",
+    tier: "OPTIONAL",
+    limit: 15,
+  },
+  {
+    name: "The Block",
+    url: "https://www.theblock.co/rss.xml",
+    tier: "CANONICAL",
+    limit: 15,
+  },
+  {
+    name: "Google News FR — Crypto & Bitcoin",
+    url: "https://news.google.com/rss/search?q=(Bitcoin+OR+Ethereum+OR+Solana+OR+crypto+OR+altcoins+OR+SEC+OR+ETF+Bitcoin)+when:3d&hl=fr&gl=FR&ceid=FR:fr",
+    tier: "OPTIONAL",
+    limit: 18,
+  },
+  {
+    name: "Google News EN — Crypto Regulation & Macro",
+    url: "https://news.google.com/rss/search?q=(Bitcoin+OR+Ethereum+OR+Solana+OR+SEC+crypto+OR+Binance+OR+stablecoin+OR+DeFi)+when:2d&hl=en-US&gl=US&ceid=US:en",
+    tier: "SECONDARY",
+    limit: 18,
+  },
+];
+
+const KNOWN_SYMBOLS = [
+  "BTC", "BITCOIN", "ETH", "ETHEREUM", "SOL", "SOLANA", "XRP", "RIPPLE",
+  "BNB", "ADA", "CARDANO", "AVAX", "LINK", "CHAINLINK", "DOGE", "SUI",
+  "AAVE", "RENDER", "UNI", "ARB", "OP", "DOT", "NEAR", "TON", "PEPE",
+];
+
+function extractRelatedSymbols(text: string): string {
+  const upper = text.toUpperCase();
+  const found = new Set<string>();
+  const aliases: Record<string, string> = {
+    BITCOIN: "BTC",
+    ETHEREUM: "ETH",
+    SOLANA: "SOL",
+    RIPPLE: "XRP",
+    CARDANO: "ADA",
+    CHAINLINK: "LINK",
+  };
+  for (const sym of KNOWN_SYMBOLS) {
+    const regex = new RegExp(`\\b${sym}\\b`);
+    if (regex.test(upper)) {
+      found.add(aliases[sym] ?? sym);
+    }
+  }
+  return Array.from(found).join(",");
+}
+
+/**
+ * Point-in-time safe Crypto News aggregator:
+ * stores `published_at` AND `available_at` (ingestion timestamp) so causal backtests
+ * never leak future news before `available_at`.
+ */
+export async function syncCryptoNewsFeeds(
+  db: Database.Database
+): Promise<{ inserted: number; totalInDb: number; sourcesOk: string[]; sourcesFailed: string[] }> {
+  let inserted = 0;
+  const sourcesOk: string[] = [];
+  const sourcesFailed: string[] = [];
+  const now = new Date().toISOString();
+
+  const insertStmt = db.prepare(
+    `INSERT OR IGNORE INTO crypto_news_items
+     (url, title, source, source_tier, published_at, available_at, fetched_at, summary, related_symbols, classification, payload_sha256)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNCLASSIFIED', ?)`
+  );
+
+  await Promise.all(
+    CRYPTO_NEWS_SOURCES.map(async (src) => {
+      try {
+        const feed = await rssParser.parseURL(src.url);
+        const items = (feed.items ?? []).slice(0, src.limit);
+        withCryptoTransaction(db, () => {
+          for (const item of items) {
+            const url = (item.link ?? "").trim();
+            const title = (item.title ?? "").trim();
+            if (!url || !title) continue;
+            const summary = (item.contentSnippet ?? item.content ?? "")
+              .replace(/<[^>]+>/g, " ")
+              .replace(/\s+/g, " ")
+              .slice(0, 500)
+              .trim();
+            const pub = item.isoDate ?? item.pubDate ?? now;
+            const related = extractRelatedSymbols(`${title} ${summary}`);
+            const hash = crypto
+              .createHash("sha256")
+              .update(`${url}|${title}|${pub}|${summary}`)
+              .digest("hex");
+            const r = insertStmt.run(url, title, src.name, src.tier, pub, now, now, summary, related, hash);
+            if (r.changes > 0) inserted++;
+          }
+        });
+        sourcesOk.push(src.name);
+      } catch {
+        sourcesFailed.push(src.name);
+      }
+    })
+  );
+
+  // Secondary source: GDELT v2 Crypto & Digital Assets
+  try {
+    const q = "(%22bitcoin%22%20OR%20%22ethereum%22%20OR%20%22cryptocurrency%22%20OR%20%22solana%22%20OR%20%22stablecoin%22)%20sourcelang:eng";
+    const gdeltUrl = `https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&mode=ArtList&maxrecords=15&format=json&sort=DateDesc`;
+    const res = await fetch(gdeltUrl, { signal: AbortSignal.timeout(12000) });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        articles?: Array<{ url?: string; title?: string; domain?: string; seendate?: string }>;
+      };
+      withCryptoTransaction(db, () => {
+        for (const a of json.articles ?? []) {
+          if (!a.url || !a.title) continue;
+          const pub = a.seendate ?? now;
+          const summary = `Signal secondaire GDELT Crypto (${a.domain ?? "web"}) — à corroborer.`;
+          const related = extractRelatedSymbols(a.title);
+          const hash = crypto.createHash("sha256").update(`${a.url}|${a.title}|${pub}`).digest("hex");
+          const r = insertStmt.run(
+            a.url,
+            a.title,
+            `GDELT • ${a.domain ?? "web"}`,
+            "SECONDARY",
+            pub,
+            now,
+            now,
+            summary,
+            related,
+            hash
+          );
+          if (r.changes > 0) inserted++;
+        }
+      });
+      sourcesOk.push("GDELT Crypto v2");
+    } else {
+      sourcesFailed.push("GDELT Crypto v2");
+    }
+  } catch {
+    sourcesFailed.push("GDELT Crypto v2");
+  }
+
+  const totalInDb = (db.prepare("SELECT COUNT(*) AS c FROM crypto_news_items").get() as { c: number }).c;
+  return { inserted, totalInDb, sourcesOk, sourcesFailed };
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/crypto/autonomous/route.ts": { "maxDuration": 60 },
+    "src/app/api/crypto/cron/route.ts": { "maxDuration": 60 },
+    "src/app/api/crypto/committee/route.ts": { "maxDuration": 60 }
+  },
+  "crons": [
+    {
+      "path": "/api/crypto/cron",
+      "schedule": "*/15 * * * *"
+    }
+  ]
+}
