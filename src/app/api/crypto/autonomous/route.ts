@@ -44,6 +44,10 @@ export async function GET() {
       cloudSync: getCloudSyncDiagnostics(),
       cycles: loadRecentCycles(db),
       mlSummary: {
+        modelVersion: ml.modelVersion,
+        promotionStatus: ml.promotionStatus,
+        promotionReason: ml.promotionReason,
+        oosMetrics: ml.oosMetrics,
         trainedSamples: ml.trainedSamples,
         totalRecorded: ml.totalRecorded,
         liveAccuracyPct: ml.liveAccuracyPct,

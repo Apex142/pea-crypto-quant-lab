@@ -958,12 +958,27 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
           </h3>
           {mlSummary && (
             <div className="flex flex-wrap gap-2 text-[11px]">
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-bold ${
+                  mlSummary.promotionStatus === "ACTIVE"
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : "bg-indigo-500/20 text-indigo-200 border border-indigo-500/40"
+                }`}
+              >
+                {mlSummary.promotionStatus === "ACTIVE" ? "ML ACTIF (OOS Validé)" : "SHADOW (Anti-Surapprentissage)"}
+              </span>
               <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-200">
                 {mlSummary.totalRecorded} décisions archivées • {mlSummary.trainedSamples} évaluées
               </span>
+              {mlSummary.oosMetrics?.brierSkillScore !== null && mlSummary.oosMetrics?.brierSkillScore !== undefined && (
+                <span className="rounded-full bg-fuchsia-500/15 px-2.5 py-0.5 font-semibold text-fuchsia-200">
+                  Brier Skill OOS : {mlSummary.oosMetrics.brierSkillScore >= 0 ? "+" : ""}
+                  {(mlSummary.oosMetrics.brierSkillScore * 100).toFixed(1)} %
+                </span>
+              )}
               {mlSummary.liveAccuracyPct !== null && (
                 <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-200">
-                  Précision live : {mlSummary.liveAccuracyPct} %
+                  Précision OOS : {mlSummary.liveAccuracyPct} %
                 </span>
               )}
               <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-200">
@@ -972,6 +987,17 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
             </div>
           )}
         </div>
+        {mlSummary?.promotionReason && (
+          <p className="mb-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-300">
+            <strong className="text-sky-300">Gate Anti-Surapprentissage ({mlSummary.modelVersion ?? "Softmax-Ridge-v2"}) :</strong>{" "}
+            {mlSummary.promotionReason}
+            {mlSummary.oosMetrics?.eceOos !== null && mlSummary.oosMetrics?.eceOos !== undefined && (
+              <span className="ml-2 text-slate-400">
+                • ECE Calibration : {(mlSummary.oosMetrics.eceOos * 100).toFixed(1)} % • Embargo purgés : {mlSummary.oosMetrics.purgedCount ?? 0}
+              </span>
+            )}
+          </p>
+        )}
         {mlSummary ? (
           <div className="grid gap-3 md:grid-cols-2 text-xs">
             <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">

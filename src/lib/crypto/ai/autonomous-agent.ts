@@ -253,17 +253,28 @@ export function buildOptimizedAiDossier(params: {
         ? "SHORT_SQUEEZE_FUEL"
         : "HEALTHY";
 
+    const fngLatest = db
+      .prepare("SELECT value FROM crypto_macro_snapshots WHERE series_id = 'CRYPTO_FEAR_GREED' ORDER BY observed_at DESC LIMIT 1")
+      .get() as { value: number } | undefined;
     const mlFeat: MlFeatureVector = {
       rvol1h: s.rvol1h,
       atr4hPct: s.atr4hPct,
       breakout4h: s.breakout4h ? 1 : 0,
+      breakdown4h: s.breakdown4h ? 1 : 0,
       aboveEma50_4h: s.aboveEma50_4h ? 1 : 0,
+      aboveVwap15m: s.aboveVwap15m ? 1 : 0,
+      rsi15m: s.rsi15m,
       orderbookImbalance: ob?.bidAskImbalance ?? 0,
       fundingPct: fundingPct ?? 0,
+      fundingKnown: fundingPct !== null ? 1 : 0,
       dispersionPct,
       btc24hPct: btcChange24hPct,
+      kalmanVelPct: snap?.kalman.value.velocityDailyPct ?? 0,
+      hurst: snap?.hurst.value.hurst ?? 0.5,
+      fearGreed: fngLatest?.value ?? 50,
     };
-    const mlWinProbPct = params.mlModel ? Number((params.mlModel.predictWinProb(mlFeat) * 100).toFixed(1)) : null;
+    const mlProbsRaw = params.mlModel ? params.mlModel.predictProbs(mlFeat) : null;
+    const mlWinProbPct = mlProbsRaw ? Number((mlProbsRaw.pLong * 100).toFixed(1)) : null;
 
     return {
       sym: s.symbol,
@@ -272,6 +283,15 @@ export function buildOptimizedAiDossier(params: {
       chg24hPct: s.change24hPct,
       vol24hM: Number((s.quoteVolume24hUsd / 1e6).toFixed(1)),
       mlWinProbPct,
+      mlTriClass: mlProbsRaw
+        ? {
+            pLongPct: Number((mlProbsRaw.pLong * 100).toFixed(1)),
+            pFlatPct: Number((mlProbsRaw.pFlat * 100).toFixed(1)),
+            pShortPct: Number((mlProbsRaw.pShort * 100).toFixed(1)),
+            edgeLongPct: Number((mlProbsRaw.edgeLong * 100).toFixed(1)),
+            edgeShortPct: Number((mlProbsRaw.edgeShort * 100).toFixed(1)),
+          }
+        : null,
       intraday: {
         rvol1h: s.rvol1h,
         rsi15m: s.rsi15m,
@@ -944,7 +964,24 @@ export async function runAutonomousAiTradingCycle(
       }
 
       const targetPct = Math.min(35, Math.max(15, dec.allocation_pct)) / 100;
-      const rawNotional = Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * targetPct);
+      const mlMultShort = mlModel.computeSizingMultiplier(
+        {
+          rvol1h: sig.rvol1h,
+          atr4hPct: sig.atr4hPct,
+          breakout4h: sig.breakout4h ? 1 : 0,
+          breakdown4h: sig.breakdown4h ? 1 : 0,
+          aboveEma50_4h: sig.aboveEma50_4h ? 1 : 0,
+          aboveVwap15m: sig.aboveVwap15m ? 1 : 0,
+          rsi15m: sig.rsi15m,
+          orderbookImbalance: orderBooks.get(sig.binanceSymbol)?.bidAskImbalance ?? 0,
+          fundingPct: 0,
+          fundingKnown: 0,
+          dispersionPct: mechScan.dispersionPct,
+          btc24hPct: mechScan.btcChange24hPct,
+        },
+        "SHORT"
+      );
+      const rawNotional = Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * targetPct * mlMultShort);
       const riskFrac = Math.max(0.03, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd);
       const riskCapNotional = (liveProj.totalEquityUsd * 0.034) / riskFrac;
       const notional = Math.floor(Math.min(rawNotional, riskCapNotional) * 100) / 100;
@@ -987,7 +1024,25 @@ export async function runAutonomousAiTradingCycle(
 
       const maxAlloc = isExtremeFearCapitulation && !sig.aboveEma50_4h ? 22 : 38;
       const targetPct = Math.min(maxAlloc, Math.max(15, dec.allocation_pct)) / 100;
-      const rawNotional = Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * targetPct);
+      const mlMultLong = mlModel.computeSizingMultiplier(
+        {
+          rvol1h: sig.rvol1h,
+          atr4hPct: sig.atr4hPct,
+          breakout4h: sig.breakout4h ? 1 : 0,
+          breakdown4h: sig.breakdown4h ? 1 : 0,
+          aboveEma50_4h: sig.aboveEma50_4h ? 1 : 0,
+          aboveVwap15m: sig.aboveVwap15m ? 1 : 0,
+          rsi15m: sig.rsi15m,
+          orderbookImbalance: ob?.bidAskImbalance ?? 0,
+          fundingPct: 0,
+          fundingKnown: 0,
+          dispersionPct: mechScan.dispersionPct,
+          btc24hPct: mechScan.btcChange24hPct,
+          fearGreed: fngRow?.value ?? 50,
+        },
+        "LONG"
+      );
+      const rawNotional = Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * targetPct * mlMultLong);
       const riskFrac = Math.max(0.03, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
       const riskCapNotional = (liveProj.totalEquityUsd * 0.034) / riskFrac;
       const notional = Math.floor(Math.min(rawNotional, riskCapNotional) * 100) / 100;
@@ -1020,29 +1075,55 @@ export async function runAutonomousAiTradingCycle(
     actionsExecuted.push(`Cerveau ${brainUsed} : discipline respectée, aucun ordre forcé sur ce cycle.`);
   }
 
-  // Record ALL top candidate decisions (BUY/SELL/HOLD/SKIP) into ML experience table to learn from wins AND mistakes!
+  // Record ALL top candidate decisions (BUY/SHORT/SELL/COVER/HOLD/SKIP) with 14 causal features & exact position direction!
   const decBySym = new Map(aiOut.decisions.map((d) => [d.symbol.toUpperCase(), d.action]));
+  const postProj = getPaperPortfolioProjection(db);
+  const posDirBySym = new Map(postProj.positions.map((p) => [p.symbol.toUpperCase(), p.direction]));
+  const fngRecRow = db
+    .prepare("SELECT value FROM crypto_macro_snapshots WHERE series_id = 'CRYPTO_FEAR_GREED' ORDER BY observed_at DESC LIMIT 1")
+    .get() as { value: number } | undefined;
+
   for (const s of mechScan.signals.slice(0, 6)) {
     const ob = orderBooks.get(s.binanceSymbol);
+    const der = db
+      .prepare("SELECT funding_rate FROM crypto_derivatives WHERE asset_key = ? ORDER BY observed_at DESC LIMIT 1")
+      .get(s.assetKey) as { funding_rate: number | null } | undefined;
+    const fundingPct = der?.funding_rate != null ? Number((der.funding_rate * 100).toFixed(4)) : null;
+    const dailyBars = getCryptoBars(db, s.assetKey, "1d", 120);
+    const snap =
+      dailyBars.length >= 60
+        ? computeCryptoScienceSnapshot({ assetKey: s.assetKey, symbol: s.symbol, bars: dailyBars })
+        : null;
+
     const feat: MlFeatureVector = {
       rvol1h: s.rvol1h,
       atr4hPct: s.atr4hPct,
       breakout4h: s.breakout4h ? 1 : 0,
+      breakdown4h: s.breakdown4h ? 1 : 0,
       aboveEma50_4h: s.aboveEma50_4h ? 1 : 0,
+      aboveVwap15m: s.aboveVwap15m ? 1 : 0,
+      rsi15m: s.rsi15m,
       orderbookImbalance: ob?.bidAskImbalance ?? 0,
-      fundingPct: 0,
+      fundingPct: fundingPct ?? 0,
+      fundingKnown: fundingPct !== null ? 1 : 0,
       dispersionPct: mechScan.dispersionPct,
       btc24hPct: mechScan.btcChange24hPct,
+      kalmanVelPct: snap?.kalman.value.velocityDailyPct ?? 0,
+      hurst: snap?.hurst.value.hurst ?? 0.5,
+      fearGreed: fngRecRow?.value ?? 50,
     };
     const act = decBySym.get(s.symbol.toUpperCase()) ?? "SKIP";
+    const posDir = posDirBySym.get(s.symbol.toUpperCase());
+    const sideForPred: "LONG" | "SHORT" = act === "SHORT" || (act === "HOLD" && posDir === "SHORT") ? "SHORT" : "LONG";
     recordMlExperience(db, {
       assetKey: s.assetKey,
       symbol: s.symbol,
       decisionAction: act,
+      positionDirection: posDir,
       brainUsed,
       entryPriceUsd: s.priceUsd,
       features: feat,
-      predictedProb: mlModel.predictWinProb(feat),
+      predictedProb: mlModel.predictWinProb(feat, sideForPred),
     });
   }
 
