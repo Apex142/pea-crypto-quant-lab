@@ -24,6 +24,7 @@ function loadRecentCycles(db: ReturnType<typeof getCryptoDb>) {
 
 export async function GET() {
   try {
+    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const ml = trainOnlineMlModel(db);
     return NextResponse.json({
@@ -79,7 +80,20 @@ export async function POST(req: Request) {
           preferredBrain,
           onProgress: (ev) => send("progress", ev),
         });
-        await persistCryptoDbToCloud(db);
+        const cloudRes = await persistCryptoDbToCloud(db);
+        if (cloudRes.synced) {
+          send("progress", {
+            step: "cloud_sync",
+            detail: `Cloud Postgres (${cloudRes.envKey ?? "Neon"}) synchronisé avec succès.`,
+            pct: 100,
+          });
+        } else if (process.env.VERCEL === "1") {
+          send("progress", {
+            step: "cloud_sync_warn",
+            detail: `Cloud Postgres non synchronisé : ${cloudRes.error ?? "variable absente"}.`,
+            pct: 100,
+          });
+        }
 
         const resetRow = db
           .prepare(

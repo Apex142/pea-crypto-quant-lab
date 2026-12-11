@@ -546,12 +546,40 @@ async function queryGeminiBrain(prompt: string): Promise<AutonomousDecisionOutpu
       signal: AbortSignal.timeout(30_000),
     }
   );
-  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(`Gemini HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+  }
   const json = (await res.json()) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   };
-  const text = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  return AutonomousDecisionSchema.parse(JSON.parse(text));
+  let text = (json.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim();
+  // Strip markdown code fences if Gemini wraps JSON
+  if (text.startsWith("```")) {
+    text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  }
+  const parsedRaw = JSON.parse(text) as Record<string, unknown>;
+  // Normalize minor schema variations from Gemini so valid decisions don't fail Zod
+  const normalized = {
+    mascot_one_liner:
+      typeof parsedRaw.mascot_one_liner === "string" && parsedRaw.mascot_one_liner.trim().length >= 5
+        ? parsedRaw.mascot_one_liner
+        : typeof parsedRaw.market_thesis === "string"
+        ? parsedRaw.market_thesis.slice(0, 200)
+        : "Analyse terminée, je surveille les cassures et les stops.",
+    market_thesis: typeof parsedRaw.market_thesis === "string" ? parsedRaw.market_thesis : "Analyse Gemini en cours.",
+    sector_rotation_view:
+      typeof parsedRaw.sector_rotation_view === "string" ? parsedRaw.sector_rotation_view : "Rotation sectorielle analysée.",
+    self_critique:
+      typeof parsedRaw.self_critique === "string" ? parsedRaw.self_critique : "Discipline quant et stops maintenus.",
+    regime_assessment: ["ATTACK_HIGH_DISPERSION", "ATTACK_MODERATE", "DEFENSIVE_CASH"].includes(
+      String(parsedRaw.regime_assessment)
+    )
+      ? parsedRaw.regime_assessment
+      : "DEFENSIVE_CASH",
+    decisions: Array.isArray(parsedRaw.decisions) ? parsedRaw.decisions : [],
+  };
+  return AutonomousDecisionSchema.parse(normalized);
 }
 
 export function buildDeterministicQuantDecision(params: {
@@ -590,7 +618,11 @@ export function buildDeterministicQuantDecision(params: {
           pos.direction === "SHORT"
             ? "À +10 % le stop descend au breakeven, puis verrouille +12 % de gain à +20 %."
             : "À +12 % le stop monte au breakeven, puis verrouille +15 % de gain à +25 %.",
-        invalidation: `Clôture automatique si le prix touche le stop suiveur à ${(sig?.chandelierStop4h ?? pos.stopLossUsd ?? 0).toPrecision(5)} $.`,
+        invalidation: `Clôture automatique si le prix touche le stop suiveur ${pos.direction} à ${(
+          (pos.direction === "SHORT" ? sig?.chandelierShortStop4h : sig?.chandelierStop4h) ??
+          pos.stopLossUsd ??
+          0
+        ).toPrecision(5)} $.`,
         quant_reason: `Position ${pos.direction} maintenue au-dessus/sous son Chandelier Stop 4h.`,
         news_factor: "Aucune invalidation détectée.",
       });
@@ -830,12 +862,16 @@ export async function runAutonomousAiTradingCycle(
         aiOut = gem;
         brainUsed = "GEMINI_2.5_FLASH";
       }
-    } catch {
-      // fall through
+    } catch (err) {
+      emit(
+        "ai_fallback",
+        `Gemini indisponible (${err instanceof Error ? err.message.slice(0, 120) : "erreur"}) → repli suivant.`,
+        82
+      );
     }
   }
 
-  if (!aiOut && (pref === "AUTO" || pref === "CODEX")) {
+  if (!aiOut && (pref === "AUTO" || pref === "CODEX") && process.env.VERCEL !== "1") {
     try {
       const cfg = db.prepare("SELECT value FROM crypto_config WHERE key = 'codex_model'").get() as { value: string } | undefined;
       const model = cfg?.value ?? "gpt-5.6-sol";

@@ -6,33 +6,67 @@ import { getCryptoDb, getCryptoDbPath, resetCachedCryptoDbConnection } from "./c
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
 
 let cachedPool: Pool | null = null;
-let hydratedOnce = false;
+let lastHydratedUpdatedAt: string | null = null;
+let lastCloudError: string | null = null;
 
 /**
  * Resolves Postgres connection string for Vercel Neon / Supabase integrations:
- * Supports POSTGRES_URL (Vercel Neon/Postgres), DATABASE_URL (Neon/Supabase),
- * or SUPABASE_DB_URL.
+ * Checks standard keys first (POSTGRES_URL, DATABASE_URL, POSTGRES_PRISMA_URL, SUPABASE_DB_URL),
+ * then any custom-prefixed *_POSTGRES_URL or *_DATABASE_URL (e.g. STORAGE_DATABASE_URL).
  */
+export function resolvePostgresEnv(): { url: string; envKey: string } | null {
+  const priorityKeys = [
+    "POSTGRES_URL",
+    "DATABASE_URL",
+    "POSTGRES_PRISMA_URL",
+    "POSTGRES_URL_NON_POOLING",
+    "SUPABASE_DB_URL",
+  ];
+  for (const key of priorityKeys) {
+    const val = process.env[key]?.trim();
+    if (val && val.startsWith("postgres")) {
+      return { url: val, envKey: key };
+    }
+  }
+  for (const [key, rawVal] of Object.entries(process.env)) {
+    if (!rawVal) continue;
+    const val = rawVal.trim();
+    if (
+      val.startsWith("postgres") &&
+      /(POSTGRES_URL|DATABASE_URL|SUPABASE_DB_URL)$/i.test(key)
+    ) {
+      return { url: val, envKey: key };
+    }
+  }
+  return null;
+}
+
 export function getPostgresUrl(): string | null {
-  const url =
-    process.env.POSTGRES_URL?.trim() ||
-    process.env.DATABASE_URL?.trim() ||
-    process.env.SUPABASE_DB_URL?.trim() ||
-    "";
-  return url.startsWith("postgres") ? url : null;
+  return resolvePostgresEnv()?.url ?? null;
 }
 
 export function isCloudPostgresConfigured(): boolean {
-  return Boolean(getPostgresUrl());
+  return Boolean(resolvePostgresEnv());
+}
+
+export function getCloudSyncDiagnostics() {
+  const env = resolvePostgresEnv();
+  return {
+    configured: Boolean(env),
+    envKey: env?.envKey ?? null,
+    lastHydratedUpdatedAt,
+    lastError: lastCloudError,
+  };
 }
 
 function getPool(): Pool | null {
-  const url = getPostgresUrl();
-  if (!url) return null;
+  const env = resolvePostgresEnv();
+  if (!env) return null;
   if (!cachedPool) {
+    const isLocal = env.url.includes("localhost") || env.url.includes("127.0.0.1");
     cachedPool = new Pool({
-      connectionString: url,
-      ssl: url.includes("localhost") || url.includes("127.0.0.1") ? false : { rejectUnauthorized: false },
+      connectionString: env.url,
+      ssl: isLocal ? false : { rejectUnauthorized: false },
       max: 3,
       idleTimeoutMillis: 15_000,
       connectionTimeoutMillis: 10_000,
@@ -85,18 +119,37 @@ async function ensurePgTables(pool: Pool): Promise<void> {
 }
 
 /**
- * Hydrates /tmp/crypto-sim.db from Neon/Supabase Postgres on cold Vercel serverless start.
+ * Hydrates /tmp/crypto-sim.db from Neon/Supabase Postgres whenever the remote snapshot
+ * is newer than what this serverless container last loaded (or on cold start).
  * Safe no-op when running locally without POSTGRES_URL/DATABASE_URL.
  */
-export async function hydrateCryptoDbFromCloud(): Promise<{ hydrated: boolean; provider: string }> {
+export async function hydrateCryptoDbFromCloud(): Promise<{
+  hydrated: boolean;
+  provider: string;
+  error?: string;
+}> {
   const pool = getPool();
   if (!pool) return { hydrated: false, provider: "local_sqlite" };
-  if (hydratedOnce && fs.existsSync(getCryptoDbPath())) {
-    return { hydrated: false, provider: "postgres_cached" };
-  }
 
   try {
     await ensurePgTables(pool);
+    const meta = await pool.query<{ updated_at: Date | string }>(
+      "SELECT updated_at FROM crypto_sim_snapshots WHERE id = 'primary' LIMIT 1"
+    );
+    const remoteTs = meta.rows[0]?.updated_at
+      ? new Date(meta.rows[0].updated_at).toISOString()
+      : null;
+
+    if (!remoteTs) {
+      lastCloudError = null;
+      return { hydrated: false, provider: "postgres_empty_init" };
+    }
+
+    if (lastHydratedUpdatedAt === remoteTs && fs.existsSync(getCryptoDbPath())) {
+      lastCloudError = null;
+      return { hydrated: false, provider: "postgres_up_to_date" };
+    }
+
     const res = await pool.query<{ sqlite_gzip: Buffer }>(
       "SELECT sqlite_gzip FROM crypto_sim_snapshots WHERE id = 'primary' LIMIT 1"
     );
@@ -104,14 +157,29 @@ export async function hydrateCryptoDbFromCloud(): Promise<{ hydrated: boolean; p
       const dbPath = getCryptoDbPath();
       const raw = zlib.gunzipSync(res.rows[0].sqlite_gzip);
       resetCachedCryptoDbConnection();
+      // Remove stale WAL/SHM sidecars if present before replacing main DB file
+      for (const suffix of ["-wal", "-shm"]) {
+        if (fs.existsSync(dbPath + suffix)) {
+          try {
+            fs.unlinkSync(dbPath + suffix);
+          } catch {
+            // ignore
+          }
+        }
+      }
       fs.writeFileSync(dbPath, raw);
-      hydratedOnce = true;
+      lastHydratedUpdatedAt = remoteTs;
+      lastCloudError = null;
       return { hydrated: true, provider: "postgres_neon_supabase" };
     }
-    hydratedOnce = true;
+
+    lastCloudError = null;
     return { hydrated: false, provider: "postgres_empty_init" };
-  } catch {
-    return { hydrated: false, provider: "postgres_fallback_local" };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    lastCloudError = msg;
+    console.error("[cloud-sync] hydrate error:", msg);
+    return { hydrated: false, provider: "postgres_error", error: msg };
   }
 }
 
@@ -120,9 +188,14 @@ export async function hydrateCryptoDbFromCloud(): Promise<{ hydrated: boolean; p
  * directly into Neon / Supabase Postgres so data survives Vercel serverless restarts
  * and can be inspected in the Neon/Supabase SQL Editor.
  */
-export async function persistCryptoDbToCloud(db?: Database.Database): Promise<{ synced: boolean; error?: string }> {
+export async function persistCryptoDbToCloud(
+  db?: Database.Database
+): Promise<{ synced: boolean; envKey?: string; error?: string }> {
+  const env = resolvePostgresEnv();
   const pool = getPool();
-  if (!pool) return { synced: false };
+  if (!pool || !env) {
+    return { synced: false, error: "POSTGRES_URL / DATABASE_URL non configurée" };
+  }
 
   try {
     await ensurePgTables(pool);
@@ -130,13 +203,13 @@ export async function persistCryptoDbToCloud(db?: Database.Database): Promise<{ 
     // Flush WAL into main file before snapshotting
     activeDb.pragma("wal_checkpoint(TRUNCATE)");
     const dbPath = getCryptoDbPath();
-    if (!fs.existsSync(dbPath)) return { synced: false, error: "DB file missing" };
+    if (!fs.existsSync(dbPath)) return { synced: false, envKey: env.envKey, error: "DB file missing" };
 
     const gzipped = zlib.gzipSync(fs.readFileSync(dbPath));
     const proj = getPaperPortfolioProjection(activeDb);
     const profitUsd = Number((proj.totalEquityUsd - proj.initialVirtualEquityUsd).toFixed(2));
 
-    await pool.query(
+    const snapRes = await pool.query<{ updated_at: Date | string }>(
       `INSERT INTO crypto_sim_snapshots (id, sqlite_gzip, equity_usd, profit_usd, open_positions, updated_at)
        VALUES ('primary', $1, $2, $3, $4, NOW())
        ON CONFLICT (id) DO UPDATE SET
@@ -144,9 +217,13 @@ export async function persistCryptoDbToCloud(db?: Database.Database): Promise<{ 
          equity_usd = EXCLUDED.equity_usd,
          profit_usd = EXCLUDED.profit_usd,
          open_positions = EXCLUDED.open_positions,
-         updated_at = NOW()`,
+         updated_at = NOW()
+       RETURNING updated_at`,
       [gzipped, proj.totalEquityUsd, profitUsd, proj.positions.length]
     );
+    if (snapRes.rows[0]?.updated_at) {
+      lastHydratedUpdatedAt = new Date(snapRes.rows[0].updated_at).toISOString();
+    }
 
     // Also mirror latest cycle & orders into readable Postgres tables for Supabase/Neon dashboards
     const lastCycle = activeDb
@@ -195,8 +272,12 @@ export async function persistCryptoDbToCloud(db?: Database.Database): Promise<{ 
       );
     }
 
-    return { synced: true };
+    lastCloudError = null;
+    return { synced: true, envKey: env.envKey };
   } catch (err) {
-    return { synced: false, error: err instanceof Error ? err.message : String(err) };
+    const msg = err instanceof Error ? err.message : String(err);
+    lastCloudError = msg;
+    console.error("[cloud-sync] persist error:", msg);
+    return { synced: false, envKey: env.envKey, error: msg };
   }
 }
