@@ -597,7 +597,36 @@ async function queryGeminiBrain(prompt: string): Promise<AutonomousDecisionOutpu
     )
       ? parsedRaw.regime_assessment
       : "DEFENSIVE_CASH",
-    decisions: Array.isArray(parsedRaw.decisions) ? parsedRaw.decisions : [],
+    decisions: Array.isArray(parsedRaw.decisions)
+      ? parsedRaw.decisions
+          .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === "object"))
+          .slice(0, 6)
+          .map((d) => {
+            const rawAct = String(d.action ?? "HOLD").toUpperCase();
+            const action = ["BUY", "SELL", "SHORT", "COVER", "HOLD"].includes(rawAct) ? rawAct : "HOLD";
+            const rawConv = Number(d.conviction_0_100 ?? 65);
+            const conv = Number.isFinite(rawConv) ? (rawConv <= 1 ? Math.round(rawConv * 100) : Math.round(rawConv)) : 65;
+            const rawAlloc = Number(d.allocation_pct ?? 0);
+            const alloc = Number.isFinite(rawAlloc) ? Math.max(0, Math.min(45, rawAlloc)) : 0;
+            return {
+              action,
+              symbol: String(d.symbol ?? "BTC").toUpperCase().slice(0, 12),
+              allocation_pct: alloc,
+              conviction_0_100: Math.max(0, Math.min(100, conv)),
+              hypothesis: typeof d.hypothesis === "string" ? d.hypothesis.slice(0, 400) : undefined,
+              if_confirmed: typeof d.if_confirmed === "string" ? d.if_confirmed.slice(0, 400) : undefined,
+              invalidation: typeof d.invalidation === "string" ? d.invalidation.slice(0, 400) : undefined,
+              quant_reason:
+                typeof d.quant_reason === "string" && d.quant_reason.trim().length >= 5
+                  ? d.quant_reason.slice(0, 480)
+                  : "Validation quantitative multi-facteurs.",
+              news_factor:
+                typeof d.news_factor === "string" && d.news_factor.trim().length >= 3
+                  ? d.news_factor.slice(0, 380)
+                  : "Contexte actualités intégré.",
+            };
+          })
+      : [],
   };
   return AutonomousDecisionSchema.parse(normalized);
 }
@@ -615,13 +644,33 @@ export function buildDeterministicQuantDecision(params: {
 
   for (const pos of portfolio.positions) {
     const sig = signals.find((s) => s.symbol === pos.symbol);
-    if (regime === "DEFENSIVE_CASH" && pos.unrealizedPnlPct < -2) {
+    const isShort = pos.direction === "SHORT";
+    const shortSqueezeRisk =
+      isShort &&
+      ((regime !== "DEFENSIVE_CASH" && pos.unrealizedPnlPct <= -1.2) ||
+        (sig?.aboveVwap15m && sig?.aboveEma50_4h) ||
+        (sig?.aboveVwap15m && pos.unrealizedPnlPct <= -0.8));
+    const longCrashRisk = !isShort && regime === "DEFENSIVE_CASH" && pos.unrealizedPnlPct <= -2.0;
+
+    if (shortSqueezeRisk) {
+      decisions.push({
+        action: "COVER",
+        symbol: pos.symbol,
+        allocation_pct: 0,
+        conviction_0_100: 84,
+        hypothesis: `Rebond technique / short squeeze en cours sur ${pos.symbol} (${pos.unrealizedPnlPct.toFixed(2)} %).`,
+        if_confirmed: "Clôture immédiate du SHORT pour préserver le capital et éviter un squeeze violent.",
+        invalidation: "Ré-entrée SHORT uniquement si le prix recasse sous VWAP 15m et EMA50 4h.",
+        quant_reason: `Protection anti-squeeze SHORT : régime ${regime}, P&L ${pos.unrealizedPnlPct.toFixed(2)} %${sig?.aboveVwap15m ? ", prix repassé au-dessus VWAP 15m" : ""}.`,
+        news_factor: "Moteur quantitatif déterministe (protection anti-short squeeze).",
+      });
+    } else if (longCrashRisk) {
       decisions.push({
         action: "SELL",
         symbol: pos.symbol,
         allocation_pct: 0,
         conviction_0_100: 82,
-        quant_reason: `Protection cash : BTC ${btcChange24hPct.toFixed(1)} % en 24h.`,
+        quant_reason: `Protection cash LONG : BTC ${btcChange24hPct.toFixed(1)} % en 24h.`,
         news_factor: "Moteur quantitatif déterministe (protection drawdown).",
       });
     } else {
