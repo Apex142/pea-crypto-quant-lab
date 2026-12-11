@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
+import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
+    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const cfgRows = db.prepare("SELECT key, value FROM crypto_config").all() as Array<{ key: string; value: string }>;
     const config: Record<string, string> = {};

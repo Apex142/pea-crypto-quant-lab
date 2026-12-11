@@ -4,6 +4,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { getCryptoDb } from "@/lib/crypto/db/client";
+import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 import { trainOnlineMlModel } from "@/lib/crypto/quant/online-ml";
 
@@ -24,6 +25,7 @@ export async function POST(req: Request) {
     const userMsg = (body.message ?? "").trim().slice(0, 600);
     if (!userMsg) return NextResponse.json({ error: "Message vide" }, { status: 400 });
 
+    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const proj = getPaperPortfolioProjection(db);
     const ml = trainOnlineMlModel(db);

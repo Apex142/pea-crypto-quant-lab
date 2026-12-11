@@ -1,8 +1,18 @@
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import {
+  getCloudSyncDiagnostics,
+  hydrateCryptoDbFromCloud,
+  persistCryptoDbToCloud,
+} from "@/lib/crypto/db/cloud-sync";
 import { resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
+import {
+  AutonomousBrainMode,
+  getAutonomousControlState,
+  getPersistedScannerSignals,
+  setAutonomousControlState,
+} from "@/lib/crypto/ai/autonomous-state";
 import { trainOnlineMlModel } from "@/lib/crypto/quant/online-ml";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +39,9 @@ export async function GET() {
     const ml = trainOnlineMlModel(db);
     return NextResponse.json({
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      controlState: getAutonomousControlState(db),
+      lastSignals: getPersistedScannerSignals(db),
+      cloudSync: getCloudSyncDiagnostics(),
       cycles: loadRecentCycles(db),
       mlSummary: {
         trainedSamples: ml.trainedSamples,
@@ -47,9 +60,39 @@ export async function GET() {
   }
 }
 
+/**
+ * Persists ON/OFF autonomous toggle, brain mode, and cadence to SQLite + Neon Postgres
+ * so closing the browser tab NEVER turns off the 24/7 autonomous agent.
+ */
+export async function PATCH(req: Request) {
+  try {
+    await hydrateCryptoDbFromCloud();
+    const db = getCryptoDb();
+    const body = (await req.json().catch(() => ({}))) as {
+      enabled?: boolean;
+      brain?: AutonomousBrainMode;
+      cadenceMin?: number;
+    };
+    const controlState = setAutonomousControlState(db, {
+      enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+      brain: body.brain,
+      cadenceMin: typeof body.cadenceMin === "number" ? body.cadenceMin : undefined,
+    });
+    const cloud = await persistCryptoDbToCloud(db);
+    return NextResponse.json({ ok: true, controlState, cloud });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Erreur sauvegarde état autonome" },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(req: Request) {
-  let preferredBrain: "AUTO" | "CODEX" | "GEMINI" | "QUANT" = "AUTO";
+  let preferredBrain: AutonomousBrainMode = "AUTO";
   let startFresh100 = false;
+  let enableAutonomous: boolean | undefined;
+  let cadenceMin: number | undefined;
 
   try {
     const body = await req.json();
@@ -57,6 +100,8 @@ export async function POST(req: Request) {
       preferredBrain = body.preferredBrain;
     }
     if (body?.startFresh100 === true) startFresh100 = true;
+    if (typeof body?.enableAutonomous === "boolean") enableAutonomous = body.enableAutonomous;
+    if (typeof body?.cadenceMin === "number") cadenceMin = body.cadenceMin;
   } catch {
     // defaults
   }
@@ -76,10 +121,25 @@ export async function POST(req: Request) {
           resetPaperPortfolio(db, 100);
         }
 
+        if (typeof enableAutonomous === "boolean" || typeof cadenceMin === "number") {
+          setAutonomousControlState(db, {
+            enabled: enableAutonomous,
+            brain: preferredBrain,
+            cadenceMin,
+          });
+        }
+
         const report = await runAutonomousAiTradingCycle(db, {
           preferredBrain,
           onProgress: (ev) => send("progress", ev),
         });
+
+        const controlState = setAutonomousControlState(db, {
+          brain: preferredBrain,
+          lastRunAt: new Date().toISOString(),
+          lastSignals: report.signals,
+        });
+
         const cloudRes = await persistCryptoDbToCloud(db);
         if (cloudRes.synced) {
           send("progress", {
@@ -117,6 +177,8 @@ export async function POST(req: Request) {
         const ml = trainOnlineMlModel(db);
         send("result", {
           ...report,
+          controlState,
+          cloudSync: getCloudSyncDiagnostics(),
           equityHistory,
           cycles: loadRecentCycles(db),
           mlSummary: {

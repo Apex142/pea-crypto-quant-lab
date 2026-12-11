@@ -98,6 +98,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
   const [brainMode, setBrainMode] = useState<"AUTO" | "CODEX" | "QUANT">("AUTO");
   const [aiCadenceMin, setAiCadenceMin] = useState<number>(5);
   const [autoPilotOn, setAutoPilotOn] = useState(false);
+  const [cloudConfigured, setCloudConfigured] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ active: boolean; pct: number; logs: string[] }>({
@@ -116,6 +117,21 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
   soundOnRef.current = soundOn;
   const runCycleRef = React.useRef<(fresh?: boolean) => Promise<void>>(async () => {});
 
+  const syncControlStateToServer = useCallback(
+    async (patch: { enabled?: boolean; brain?: "AUTO" | "CODEX" | "QUANT"; cadenceMin?: number }) => {
+      try {
+        await fetch("/api/crypto/autonomous", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+      } catch {
+        // ignore transient network glitches
+      }
+    },
+    []
+  );
+
   const fetchLive = useCallback(async (refresh = true) => {
     try {
       const [res, autoRes] = await Promise.all([
@@ -127,6 +143,21 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
         const ad = await autoRes.json();
         setAiCycles(ad.cycles ?? []);
         if (ad.mlSummary) setMlSummary(ad.mlSummary);
+        if (ad.controlState) {
+          setAutoPilotOn(Boolean(ad.controlState.enabled));
+          if (["AUTO", "CODEX", "QUANT"].includes(ad.controlState.brain)) {
+            setBrainMode(ad.controlState.brain);
+          }
+          if (typeof ad.controlState.cadenceMin === "number") {
+            setAiCadenceMin(ad.controlState.cadenceMin);
+          }
+        }
+        if (Array.isArray(ad.lastSignals) && ad.lastSignals.length > 0) {
+          setSignals((prev) => (prev.length > 0 ? prev : ad.lastSignals));
+        }
+        if (ad.cloudSync) {
+          setCloudConfigured(Boolean(ad.cloudSync.configured));
+        }
       }
     } catch {
       // ignore transient network glitches
@@ -134,7 +165,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
   }, []);
 
   const runAutonomousCycle = useCallback(
-    async (startFresh100 = false) => {
+    async (startFresh100 = false, enableAutonomous?: boolean) => {
       setBusy("cycle");
       const ts = () => new Date().toLocaleTimeString("fr-FR", { hour12: false });
       setProgress({
@@ -147,7 +178,12 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
         const res = await fetch("/api/crypto/autonomous", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ preferredBrain: brainMode, startFresh100 }),
+          body: JSON.stringify({
+            preferredBrain: brainMode,
+            startFresh100,
+            enableAutonomous,
+            cadenceMin: aiCadenceMin,
+          }),
         });
         if (!res.ok || !res.body) {
           throw new Error(`Erreur serveur HTTP ${res.status}`);
@@ -203,13 +239,13 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
         setProgress((p) => ({ ...p, active: false }));
       }
     },
-    [brainMode, onRefreshGlobal]
+    [brainMode, aiCadenceMin, onRefreshGlobal]
   );
   runCycleRef.current = runAutonomousCycle;
 
   const startAutonomous100 = async () => {
     setAutoPilotOn(true);
-    await runAutonomousCycle(true);
+    await runAutonomousCycle(true, true);
   };
 
   useEffect(() => {
@@ -471,7 +507,11 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={brainMode}
-              onChange={(e) => setBrainMode(e.target.value as typeof brainMode)}
+              onChange={(e) => {
+                const next = e.target.value as typeof brainMode;
+                setBrainMode(next);
+                syncControlStateToServer({ brain: next });
+              }}
               className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-xs font-semibold text-slate-200"
               title="Cerveau de décision IA"
             >
@@ -481,7 +521,11 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
             </select>
             <select
               value={aiCadenceMin}
-              onChange={(e) => setAiCadenceMin(Number(e.target.value))}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setAiCadenceMin(next);
+                syncControlStateToServer({ cadenceMin: next });
+              }}
               className="rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-3 text-xs font-semibold text-slate-300"
               title="Fréquence d'appel IA (protège tes quotas)"
             >
@@ -493,9 +537,11 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
               onClick={() => {
                 if (!autoPilotOn) {
                   setAutoPilotOn(true);
-                  runAutonomousCycle(false);
+                  syncControlStateToServer({ enabled: true, brain: brainMode, cadenceMin: aiCadenceMin });
+                  runAutonomousCycle(false, true);
                 } else {
                   setAutoPilotOn(false);
+                  syncControlStateToServer({ enabled: false });
                 }
               }}
               disabled={busy !== null}
@@ -509,7 +555,9 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
               {busy === "cycle"
                 ? "IA + Quant en délibération…"
                 : autoPilotOn
-                ? "AGENT AUTONOME ACTIF (Pause)"
+                ? cloudConfigured
+                  ? "ACTIF H24 CLOUD (Pause)"
+                  : "AGENT AUTONOME ACTIF (Pause)"
                 : "Lancer l'Agent 100% Autonome"}
             </button>
             <button
