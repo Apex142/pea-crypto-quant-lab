@@ -2,6 +2,9 @@
   "name": "pea-alpha-v6",
   "version": "6.2.0",
   "private": true,
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",

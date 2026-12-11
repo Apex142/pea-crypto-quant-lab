@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 import { SCHEMA_SQL, DEFAULT_ACCOUNTS } from "./schema";
@@ -8,6 +9,9 @@ import { eurToMicro } from "../money";
 let cachedDb: Database.Database | null = null;
 
 export function getDefaultDbPath(): string {
+  if (process.env.VERCEL === "1" || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return path.join(os.tmpdir(), "invest.db");
+  }
   return path.join(process.cwd(), "data", "invest.db");
 }
 
