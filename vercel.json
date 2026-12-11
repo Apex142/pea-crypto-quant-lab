@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["fra1"],
   "functions": {
     "src/app/api/crypto/autonomous/route.ts": { "maxDuration": 60 },
     "src/app/api/crypto/cron/route.ts": { "maxDuration": 60 },

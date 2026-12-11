@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import Database from "better-sqlite3";
 import { withCryptoTransaction } from "../db/client";
@@ -28,7 +29,10 @@ export interface CatalogCryptoItem {
   marketCapUsd: number | null;
 }
 
-const CACHE_DIR = path.join(process.cwd(), "data", "cache");
+const CACHE_DIR =
+  process.env.VERCEL === "1" || process.env.AWS_LAMBDA_FUNCTION_NAME
+    ? path.join(os.tmpdir(), "crypto-cache")
+    : path.join(process.cwd(), "data", "cache");
 const COINGECKO_LIST_CACHE = path.join(CACHE_DIR, "coingecko-catalog.json");
 const BINANCE_PAIRS_CACHE = path.join(CACHE_DIR, "binance-spot-pairs.json");
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
