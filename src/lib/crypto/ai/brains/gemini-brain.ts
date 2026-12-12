@@ -79,7 +79,8 @@ export class GeminiBrainStrategy implements ITradingBrainStrategy {
       prompt: ctx.prompt,
       jsonMode: true,
       temperature: 0.2,
-      timeoutMs: process.env.VERCEL === "1" ? 20_000 : 28_000,
+      timeoutMs: process.env.VERCEL === "1" ? 9_000 : 18_000,
+      totalBudgetMs: process.env.VERCEL === "1" ? 14_500 : 28_000,
     });
 
     const cleaned = text.startsWith("```")

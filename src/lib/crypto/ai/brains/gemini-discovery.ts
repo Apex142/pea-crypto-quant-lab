@@ -87,11 +87,17 @@ export async function generateWithActiveGemini(params: {
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  totalBudgetMs?: number;
 }): Promise<{ text: string; modelUsed: string }> {
+  const startedAt = Date.now();
+  const totalBudget = params.totalBudgetMs ?? (process.env.VERCEL === "1" ? 14_500 : 28_000);
+  const perModelTimeout = params.timeoutMs ?? (process.env.VERCEL === "1" ? 8_500 : 14_000);
   const models = await resolveActiveGeminiModels(params.apiKey);
   const errors: string[] = [];
 
-  for (const model of models.slice(0, 5)) {
+  for (const model of models.slice(0, process.env.VERCEL === "1" ? 3 : 5)) {
+    const remainingMs = totalBudget - (Date.now() - startedAt);
+    if (remainingMs < 2_000) break;
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`,
@@ -106,7 +112,7 @@ export async function generateWithActiveGemini(params: {
               ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
             },
           }),
-          signal: AbortSignal.timeout(params.timeoutMs ?? 15_000),
+          signal: AbortSignal.timeout(Math.min(perModelTimeout, remainingMs)),
         }
       );
 

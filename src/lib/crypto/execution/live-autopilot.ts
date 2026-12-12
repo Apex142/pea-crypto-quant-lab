@@ -34,13 +34,13 @@ export interface AutoPilotCycleResult {
  */
 export async function runLiveAutoPilotCycle(
   db: Database.Database,
-  options: { executeTrades?: boolean; maxOpenPositions?: number } = {}
+  options: { executeTrades?: boolean; maxOpenPositions?: number; preloadedQuotes?: LiveTickerQuote[] } = {}
 ): Promise<AutoPilotCycleResult> {
   const executeTrades = options.executeTrades ?? true;
   const maxOpenPositions = options.maxOpenPositions ?? 3;
   const now = new Date().toISOString();
 
-  const quotes = await refreshLiveBinanceQuotes(db);
+  const quotes = options.preloadedQuotes?.length ? options.preloadedQuotes : await refreshLiveBinanceQuotes(db);
   const btcChg = quotes.find((q) => q.symbol === "BTC")?.change24hPct ?? 0;
   const chgs = quotes.map((q) => q.change24hPct);
   const meanChg = chgs.length ? chgs.reduce((a, b) => a + b, 0) / chgs.length : 0;

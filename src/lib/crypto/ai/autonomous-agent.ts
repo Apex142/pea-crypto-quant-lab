@@ -46,15 +46,19 @@ export async function runAutonomousAiTradingCycle(
   const quotes = await refreshLiveBinanceQuotes(db);
   const sectorPerf24h = computeSectorPerf24h(quotes);
 
-  emit("news_macro", "Synchronisation Actus Crypto, Macro On-Chain & Dérivés Futures...", 24);
-  const didSyncNews = await maybeRefreshNewsAndMacro(
-    db,
-    quotes.slice(0, 8).map((q) => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
-  );
-  if (!didSyncNews) emit("news_macro_cached", "Actus & Macro déjà fraîches (< 8 min) — cache local utilisé.", 28);
-
-  emit("intraday_scan", "Scan Multi-Timeframe 15m / 1h / 4h (VWAP, RSI, RVOL, Donchian, Chandelier)...", 40);
-  const mechScan = await runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 3 });
+  emit("intraday_scan", "Parallélisation Actus/Macro (cap 5.5s) + Scan Multi-Timeframe 15m/1h/4h...", 30);
+  const newsWithCap = Promise.race([
+    maybeRefreshNewsAndMacro(
+      db,
+      quotes.slice(0, 8).map((q) => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
+    ),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_500)),
+  ]);
+  const [didSyncNews, mechScan] = await Promise.all([
+    newsWithCap,
+    runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 3, preloadedQuotes: quotes }),
+  ]);
+  if (!didSyncNews) emit("news_macro_cached", "Actus & Macro en cache (< 8 min ou cap latence 5.5s).", 42);
 
   const top6 = mechScan.signals.slice(0, 6);
   const orderBooks = await hydrateTopCandidatesContext(db, top6, emit);

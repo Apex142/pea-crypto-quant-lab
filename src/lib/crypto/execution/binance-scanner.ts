@@ -90,7 +90,7 @@ export async function refreshLiveBinanceQuotes(db: Database.Database): Promise<L
  * Multi-timeframe Binance scanner (15m VWAP/RSI, 1h RVOL + Taker Buy Flow, 4h EMA50/Donchian/ATR Chandelier).
  */
 export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<IntradayBreakoutSignal> {
-  const safeFetch = (url: string) => fetch(url, { signal: AbortSignal.timeout(12000) }).catch(() => null);
+  const safeFetch = (url: string) => fetch(url, { signal: AbortSignal.timeout(5000) }).catch(() => null);
   const [res4h, res1h, res15m] = await Promise.all([
     safeFetch(`https://data-api.binance.vision/api/v3/klines?symbol=${q.binanceSymbol}&interval=4h&limit=80`),
     safeFetch(`https://data-api.binance.vision/api/v3/klines?symbol=${q.binanceSymbol}&interval=1h&limit=30`),
