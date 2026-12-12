@@ -76,12 +76,12 @@ export default function LiveEquityBanner(p: LiveEquityBannerProps) {
               </span>
             )}
           </div>
-          <div className="mt-2 flex flex-wrap items-baseline gap-4">
-            <span className="text-4xl font-extrabold tracking-tight text-white">
+          <div className="mt-2 flex flex-wrap items-baseline gap-2.5 sm:gap-4">
+            <span className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white">
               {p.proj ? fmtUsd(p.liveTotalEquityUsd) : "—"}
             </span>
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-lg font-bold ${
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 sm:px-3 py-1 text-sm sm:text-lg font-bold ${
                 isUp ? "bg-emerald-500/15 text-emerald-300" : "bg-red-500/15 text-red-300"
               }`}
             >

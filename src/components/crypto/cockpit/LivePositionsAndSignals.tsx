@@ -18,64 +18,66 @@ export default function LivePositionsAndSignals({
 }: LivePositionsAndSignalsProps) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+      <section className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4">
         <h3 className="mb-3 text-sm font-semibold text-slate-100">
           Positions Ouvertes en Direct ({livePositions.length} / 5 max)
         </h3>
-        <table className="w-full text-xs">
-          <thead className="text-slate-500">
-            <tr>
-              <th className="py-1.5 text-left">Crypto</th>
-              <th className="text-right">Entrée</th>
-              <th className="text-right">Prix Live</th>
-              <th className="text-right">Profit Live</th>
-              <th className="text-right">Stop Suiveur 4h</th>
-            </tr>
-          </thead>
-          <tbody>
-            {livePositions.map((p: any) => (
-              <tr
-                key={p.assetKey}
-                onClick={() => onOpenAsset(p.assetKey)}
-                className="cursor-pointer border-t border-slate-800/70 hover:bg-slate-800/40"
-              >
-                <td className="py-2 font-bold text-white">
-                  <span
-                    className={`mr-1.5 rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
-                      p.direction === "SHORT" ? "bg-red-500/20 text-red-300" : "bg-emerald-500/20 text-emerald-300"
-                    }`}
-                  >
-                    {p.direction ?? "LONG"}
-                  </span>
-                  {p.symbol} <span className="font-normal text-slate-400">({p.weightPct} %)</span>
-                </td>
-                <td className="text-right text-slate-400">{fmtUsd(p.avgEntryPriceUsd)}</td>
-                <td className="text-right text-slate-100">{fmtUsd(p.lastPriceUsd)}</td>
-                <td className={`text-right font-bold ${p.unrealizedPnlUsd >= 0 ? "text-emerald-300" : "text-red-300"}`}>
-                  {p.unrealizedPnlUsd >= 0 ? "+" : ""}
-                  {fmtUsd(p.unrealizedPnlUsd)} ({p.unrealizedPnlPct >= 0 ? "+" : ""}
-                  {p.unrealizedPnlPct} %)
-                </td>
-                <td className="text-right text-amber-300">{p.stopLossUsd ? fmtUsd(p.stopLossUsd) : "—"}</td>
-              </tr>
-            ))}
-            {livePositions.length === 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[460px] text-xs">
+            <thead className="text-slate-500">
               <tr>
-                <td colSpan={5} className="py-6 text-center text-slate-500">
-                  100 % en cash virtuel. L&apos;Agent Autonome surveille les cassures 4h, pullbacks VWAP/RSI et opportunités SHORT 1×.
-                </td>
+                <th className="py-1.5 text-left">Crypto</th>
+                <th className="text-right">Entrée</th>
+                <th className="text-right">Prix Live</th>
+                <th className="text-right">Profit Live</th>
+                <th className="text-right">Stop Suiveur 4h</th>
               </tr>
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {livePositions.map((p: any) => (
+                <tr
+                  key={p.assetKey}
+                  onClick={() => onOpenAsset(p.assetKey)}
+                  className="cursor-pointer border-t border-slate-800/70 hover:bg-slate-800/40"
+                >
+                  <td className="whitespace-nowrap py-2 font-bold text-white">
+                    <span
+                      className={`mr-1.5 rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
+                        p.direction === "SHORT" ? "bg-red-500/20 text-red-300" : "bg-emerald-500/20 text-emerald-300"
+                      }`}
+                    >
+                      {p.direction ?? "LONG"}
+                    </span>
+                    {p.symbol} <span className="font-normal text-slate-400">({p.weightPct} %)</span>
+                  </td>
+                  <td className="whitespace-nowrap text-right text-slate-400">{fmtUsd(p.avgEntryPriceUsd)}</td>
+                  <td className="whitespace-nowrap text-right text-slate-100">{fmtUsd(p.lastPriceUsd)}</td>
+                  <td className={`whitespace-nowrap text-right font-bold ${p.unrealizedPnlUsd >= 0 ? "text-emerald-300" : "text-red-300"}`}>
+                    {p.unrealizedPnlUsd >= 0 ? "+" : ""}
+                    {fmtUsd(p.unrealizedPnlUsd)} ({p.unrealizedPnlPct >= 0 ? "+" : ""}
+                    {p.unrealizedPnlPct} %)
+                  </td>
+                  <td className="whitespace-nowrap text-right text-amber-300">{p.stopLossUsd ? fmtUsd(p.stopLossUsd) : "—"}</td>
+                </tr>
+              ))}
+              {livePositions.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-500">
+                    100 % en cash virtuel. L&apos;Agent Autonome surveille les cassures 4h, pullbacks VWAP/RSI et opportunités SHORT 1×.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+      <section className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4">
         <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-100">
-          <Flame className="h-4 w-4 text-fuchsia-400" /> Scanner Intraday Live 15m / 1h / 4h (Long &amp; Short)
+          <Flame className="h-4 w-4 shrink-0 text-fuchsia-400" /> Scanner Intraday Live 15m / 1h / 4h (Long &amp; Short)
         </h3>
-        <div className="max-h-64 overflow-y-auto">
-          <table className="w-full text-xs">
+        <div className="max-h-64 overflow-x-auto overflow-y-auto">
+          <table className="w-full min-w-[460px] text-xs">
             <thead className="sticky top-0 bg-slate-900 text-slate-500">
               <tr>
                 <th className="py-1.5 text-left">Crypto</th>

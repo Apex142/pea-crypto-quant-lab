@@ -75,7 +75,7 @@ export default function LiveEquityChartCard({
 
   return (
     <div className="grid gap-4 lg:grid-cols-3">
-      <section className={`rounded-xl border p-4 transition-colors duration-300 lg:col-span-2 ${isLoss && mode !== "DRAWDOWN" ? "border-red-500/40 bg-red-950/10" : "border-slate-800 bg-slate-900/60"}`}>
+      <section className={`min-w-0 rounded-xl border p-3 sm:p-4 transition-colors duration-300 lg:col-span-2 ${isLoss && mode !== "DRAWDOWN" ? "border-red-500/40 bg-red-950/10" : "border-slate-800 bg-slate-900/60"}`}>
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Activity className={`h-4 w-4 ${isLoss ? "text-red-400" : "text-emerald-400"}`} />
