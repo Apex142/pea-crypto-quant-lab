@@ -128,6 +128,7 @@ export async function runAutonomousAiTradingCycle(
     orderBooks,
     mlModel,
     currentFearGreed,
+    btcChange24hPct: mechScan.btcChange24hPct,
     getFeatures,
   });
   ordersExecuted += execRes.ordersExecuted;

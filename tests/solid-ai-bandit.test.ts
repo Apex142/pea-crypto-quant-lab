@@ -221,4 +221,70 @@ describe("SOLID AI Brains, Gemini Dynamic Discovery & UCB1 Bandit", () => {
     expect(res.command.length).toBeGreaterThan(0);
     expect(res.args).toContain("--version");
   });
+
+  it("closes SHORT LINK and blocks new SHORTs when BTC rallies +4.3% and BREAKDOWN_SHORT Bandit is bleeding (15% WR)", () => {
+    const out = buildDeterministicQuantDecision({
+      portfolio: makePortfolio({
+        cashUsd: 69.79,
+        positionsValueUsd: 27.02,
+        totalEquityUsd: 96.81,
+        positions: [
+          {
+            assetKey: "CRYPTO:LINK",
+            symbol: "LINK",
+            direction: "SHORT",
+            qty: 3.75,
+            qtyAtomic: "375000000",
+            avgEntryPriceUsd: 7.2,
+            lastPriceUsd: 7.22,
+            marketValueUsd: 27.02,
+            unrealizedPnlUsd: -0.093,
+            unrealizedPnlPct: -0.34,
+            weightPct: 27.91,
+            stopLossUsd: 7.49,
+            takeProfitUsd: null,
+          },
+        ],
+      }),
+      regime: "ATTACK_MODERATE",
+      dispersionPct: 1.8,
+      btcChange24hPct: 4.3,
+      signals: [
+        makeSignal({
+          assetKey: "CRYPTO:LINK",
+          symbol: "LINK",
+          binanceSymbol: "LINKUSDT",
+          priceUsd: 7.22,
+          change24hPct: 3.66,
+          aboveEma50_4h: false,
+          aboveVwap15m: false,
+          shortScore: 70,
+        }),
+        makeSignal({
+          assetKey: "CRYPTO:BNB",
+          symbol: "BNB",
+          binanceSymbol: "BNBUSDT",
+          priceUsd: 452,
+          change24hPct: 3.71,
+          aboveEma50_4h: false,
+          aboveVwap15m: false,
+          shortScore: 78,
+          action: "SHORT_BREAKDOWN",
+        }),
+      ],
+      mlModel: {
+        bandit: {
+          recommendedArm: "MEAN_REVERT_LONG",
+          sizingTilt: 1,
+          rationale: "test",
+          arms: [
+            { arm: "BREAKDOWN_SHORT", pulls: 26, discountedWinRatePct: 15, avgNetReturnPct: -1.24, ucbScore: 0.1 },
+            { arm: "MOMENTUM_LONG", pulls: 6, discountedWinRatePct: 61.4, avgNetReturnPct: 0.2, ucbScore: 0.65 },
+          ],
+        },
+      } as never,
+    });
+    expect(out.decisions.some((d) => d.symbol === "LINK" && d.action === "COVER")).toBe(true);
+    expect(out.decisions.some((d) => d.action === "SHORT")).toBe(false);
+  });
 });

@@ -40,13 +40,20 @@ export class TradingBrainChain {
     ctx: BrainExecutionContext
   ): Promise<{ output: AutonomousDecisionOutput; brainUsed: string }> {
     const chain = this.resolveOrder(pref);
+    let lastFallbackNote = "";
     for (const strategy of chain) {
       if (!strategy.isAvailable(ctx)) continue;
       try {
         const res = await strategy.deliberate(ctx);
-        if (res) return res;
+        if (res) {
+          if (strategy.id === "QUANT" && lastFallbackNote) {
+            res.output.self_critique = `${res.output.self_critique} | Info repli : ${lastFallbackNote}`.slice(0, 2900);
+          }
+          return res;
+        }
       } catch (err) {
-        const msg = err instanceof Error ? err.message.slice(0, 140) : "erreur";
+        const msg = err instanceof Error ? err.message.slice(0, 160) : "erreur";
+        lastFallbackNote = `${strategy.id}: ${msg}`;
         ctx.emit("ai_fallback", `${strategy.id} indisponible (${msg}) → repli suivant.`, 84);
       }
     }

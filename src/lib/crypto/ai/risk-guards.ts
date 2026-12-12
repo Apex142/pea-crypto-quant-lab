@@ -7,9 +7,9 @@ import { AutonomousDecisionOutput, OrderBookMicro } from "./brains/types";
 export { applyMechanicalProfitLocks } from "./profit-locks";
 
 /**
- * Chain of Responsibility Risk Guards for AI Decisions:
+ * Chain of Responsibility Risk Guards for AI Decisions (applies to Gemini, Codex, AND Quant):
  * - Risk-reducing exits (SELL/COVER) ALWAYS bypass cooldown
- * - Opening orders (BUY/SHORT) pass Cooldown -> SlotLimit -> Trend/Capitulation -> ML+RiskCap Sizing
+ * - Opening orders (BUY/SHORT) pass Cooldown -> SlotLimit -> Trend/Capitulation -> Anti-Repeat ML/Bandit Guards -> Sizing
  */
 export function executeValidatedDecisions(params: {
   db: Database.Database;
@@ -19,12 +19,18 @@ export function executeValidatedDecisions(params: {
   orderBooks: Map<string, OrderBookMicro>;
   mlModel: OnlineMlModelSummary;
   currentFearGreed: number;
+  btcChange24hPct?: number;
   getFeatures: (sig: IntradayBreakoutSignal) => MlFeatureVector;
 }): { actionsExecuted: string[]; ordersExecuted: number } {
   const { db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed, getFeatures } = params;
+  const btcChg = params.btcChange24hPct ?? 0;
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
   const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
+  const shortArm = mlModel.bandit?.arms.find((a) => a.arm === "BREAKDOWN_SHORT");
+  const shortBanditBleeding = Boolean(
+    shortArm && shortArm.pulls >= 6 && shortArm.discountedWinRatePct < 30 && shortArm.avgNetReturnPct <= -0.7
+  );
 
   for (const dec of aiOut.decisions) {
     const sym = dec.symbol.toUpperCase();
@@ -73,8 +79,21 @@ export function executeValidatedDecisions(params: {
         actionsExecuted.push(`[Garde-Fou Quant] SHORT ${sym} bloqué (au-dessus EMA50 4h ou hors scanner).`);
         continue;
       }
+      if ((currentFearGreed <= 15 && btcChg >= 2.0) || btcChg >= 3.5) {
+        actionsExecuted.push(`[Garde Anti-Squeeze] SHORT ${sym} bloqué (BTC +${btcChg.toFixed(1)} %, Fear & Greed ${currentFearGreed}/100).`);
+        continue;
+      }
+      if (shortBanditBleeding && !sig.breakdown4h) {
+        actionsExecuted.push(`[Garde Bandit UCB1] SHORT faible ${sym} bloqué (bras BREAKDOWN_SHORT à ${shortArm?.discountedWinRatePct}% WR).`);
+        continue;
+      }
+      const feat = getFeatures(sig);
+      if (mlModel.promotionStatus === "ACTIVE" && mlModel.predictProbs(feat).edgeShort <= -0.18) {
+        actionsExecuted.push(`[Garde ML Actif] SHORT ${sym} bloqué : modèle OOS validé prédit un rebond.`);
+        continue;
+      }
       const targetPct = Math.min(35, Math.max(15, dec.allocation_pct)) / 100;
-      const mlMult = mlModel.computeSizingMultiplier(getFeatures(sig), "SHORT");
+      const mlMult = mlModel.computeSizingMultiplier(feat, "SHORT");
       const rawNotional = Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * targetPct * mlMult);
       const riskFrac = Math.max(0.03, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd);
       const notional = Math.floor(Math.min(rawNotional, (liveProj.totalEquityUsd * 0.034) / riskFrac) * 100) / 100;

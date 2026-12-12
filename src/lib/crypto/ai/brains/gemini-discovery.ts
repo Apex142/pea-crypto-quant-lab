@@ -91,44 +91,45 @@ export async function generateWithActiveGemini(params: {
   const models = await resolveActiveGeminiModels(params.apiKey);
   const errors: string[] = [];
 
-  for (const model of models.slice(0, 4)) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: params.prompt }] }],
-          generationConfig: {
-            ...(params.jsonMode ? { responseMimeType: "application/json" } : {}),
-            temperature: params.temperature ?? 0.2,
-            ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-          },
-        }),
-        signal: AbortSignal.timeout(params.timeoutMs ?? 18_000),
+  for (const model of models.slice(0, 5)) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: params.prompt }] }],
+            generationConfig: {
+              ...(params.jsonMode ? { responseMimeType: "application/json" } : {}),
+              temperature: params.temperature ?? 0.2,
+              ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+            },
+          }),
+          signal: AbortSignal.timeout(params.timeoutMs ?? 15_000),
+        }
+      );
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = (json.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim();
+        if (text) return { text, modelUsed: model };
+        errors.push(`${model}: réponse vide`);
+        continue;
       }
-    );
 
-    if (res.ok) {
-      const json = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = (json.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim();
-      if (text) return { text, modelUsed: model };
-      errors.push(`${model}: réponse vide`);
+      const errText = await res.text().catch(() => "");
+      errors.push(`${model} HTTP ${res.status}: ${errText.slice(0, 90)}`);
+      if (res.status === 404 || errText.includes("no longer available")) {
+        invalidateGeminiModelCache();
+      }
+      continue;
+    } catch (e) {
+      errors.push(`${model}: ${e instanceof Error ? e.message.slice(0, 80) : "timeout"}`);
       continue;
     }
-
-    const errText = await res.text().catch(() => "");
-    errors.push(`${model} HTTP ${res.status}: ${errText.slice(0, 90)}`);
-    if (res.status === 404 || errText.includes("no longer available")) {
-      invalidateGeminiModelCache();
-      continue;
-    }
-    if (res.status === 429 || res.status === 503) {
-      continue; // try next model in cascade (e.g. flash-lite)
-    }
-    break;
   }
 
   throw new Error(`Gemini indisponible (${errors.join(" | ").slice(0, 180)})`);
