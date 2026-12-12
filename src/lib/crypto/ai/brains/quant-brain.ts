@@ -103,8 +103,10 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
     if (regime !== "DEFENSIVE_CASH") {
       const buys = signals
         .filter((s) => {
-          if (heldSyms.has(s.symbol)) return false;
+          if (heldSyms.has(s.symbol) || s.squeezeState === "LONG_CROWD_TRAP") return false;
           if (s.action === "BUY_BREAKOUT") return true;
+          if (s.aboveEma50_4h && s.aboveVwap15m && s.squeezeState === "SHORT_SQUEEZE_FUEL") return true;
+          if (s.aboveEma50_4h && s.aboveVwap15m && (s.idiosyncraticAlpha ?? 0) >= 0.85 && s.rvol1h >= 0.9) return true;
           if (s.aboveEma50_4h && s.aboveVwap15m && s.explosiveScore >= minLongScore) return true;
           if (isQuietRange && s.aboveEma50_4h && s.rsi15m <= 38 && s.rvol1h >= 1.0 && s.explosiveScore >= 46) return true;
           return false;

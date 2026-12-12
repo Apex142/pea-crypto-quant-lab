@@ -236,4 +236,18 @@ describe("Failure-Mode Institutional Defenses (F1-F6 + TSMOM + Carver Buffer)", 
     expect(anonSummary.uniqueClusters).toBe(8);
     expect(anonSummary.perSourceMood["Reddit"]?.count).toBe(8);
   });
+
+  it("Squeeze-Alpha & Idiosyncratic Alpha: detects SHORT_SQUEEZE_FUEL, LONG_CROWD_TRAP, and excess alpha vs BTC", async () => {
+    const { classifySqueezeSignal, computeIdiosyncraticAlpha } = await import("../src/lib/crypto/quant/squeeze-alpha");
+    const fuel = classifySqueezeSignal({ priceChg24hPct: 3.5, oiChange4hPct: 4.2, fundingPct: -0.01 });
+    expect(fuel.squeezeState).toBe("SHORT_SQUEEZE_FUEL");
+    expect(fuel.squeezeLongBonus).toBeGreaterThanOrEqual(12);
+
+    const trap = classifySqueezeSignal({ priceChg24hPct: 4.0, oiChange4hPct: 5.0, fundingPct: 0.06 });
+    expect(trap.squeezeState).toBe("LONG_CROWD_TRAP");
+    expect(trap.squeezeLongBonus).toBeLessThan(0);
+
+    const alpha = computeIdiosyncraticAlpha({ symbol: "SOL", change24hPct: 8.0, btcChange24hPct: 2.0, atr4hPct: 3.0 });
+    expect(alpha).toBeGreaterThan(1.5);
+  });
 });

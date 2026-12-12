@@ -37,9 +37,9 @@ export interface IntradayBreakoutSignal {
   takerBuyPressure?: number;
   return15mPct?: number;
   tsmomForecast4h?: number;
-  choppiness14?: number;
-  efficiencyRatio14?: number;
-  isChopShieldActive?: boolean;
+  choppiness14?: number; efficiencyRatio14?: number; isChopShieldActive?: boolean;
+  idiosyncraticAlpha?: number; oiChange4hPct?: number | null;
+  squeezeState?: "SHORT_SQUEEZE_FUEL" | "LONG_CROWD_TRAP" | "CAPITULATION_FLUSH" | "NEUTRAL";
   action: "BUY_BREAKOUT" | "SHORT_BREAKDOWN" | "HOLD_STRONG" | "WATCH" | "AVOID";
   reason: string;
 }

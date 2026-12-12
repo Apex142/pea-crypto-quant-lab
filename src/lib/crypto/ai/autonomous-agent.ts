@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { evaluateMaturedMlExperiences, trainOnlineMlModel } from "../quant/online-ml";
 import { rankAlphaCandidates } from "../quant/alpha-ranker";
+import { fetchSqueezeMetricsBatch } from "../quant/squeeze-alpha";
 import { runConvexityAccelerator } from "../quant/convexity-accelerator";
 import { assessBlackSwanShock } from "../news/shock-detector";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
@@ -65,7 +66,10 @@ export async function runAutonomousAiTradingCycle(
   if (!didSyncNews) emit("news_macro_cached", "Actus & Macro en cache (< 8 min ou cap latence 5.5s).", 42);
 
   const top10 = mechScan.signals.slice(0, 10);
-  const orderBooks = await hydrateTopCandidatesContext(db, top10, emit);
+  const [orderBooks, squeezeBySym] = await Promise.all([
+    hydrateTopCandidatesContext(db, top10, emit),
+    fetchSqueezeMetricsBatch(top10),
+  ]);
 
   const sigBySym = new Map(mechScan.signals.map((s) => [s.symbol.toUpperCase(), s]));
   const mechLock = applyMechanicalProfitLocks({ db, now, regime: mechScan.regime, sigBySym });
@@ -96,8 +100,9 @@ export async function runAutonomousAiTradingCycle(
     db, orderBooks, dispersionPct: mechScan.dispersionPct, btcChange24hPct: mechScan.btcChange24hPct, currentFearGreed,
   });
 
-  // Cross-Sectional Alpha Ranking + Convexity Accelerator (winner pyramiding & dead-money rotation)
-  const rankedSignals = rankAlphaCandidates({ signals: mechScan.signals, btcChange24hPct: mechScan.btcChange24hPct, mlModel, getFeatures }).map((r) => r.signal);
+  // Cross-Sectional Alpha Ranking (Idiosyncratic Alpha + ΔOI/Funding Squeeze Fuel) + Convexity Accelerator
+  const rankedSignals = rankAlphaCandidates({ signals: mechScan.signals, btcChange24hPct: mechScan.btcChange24hPct, mlModel, getFeatures, squeezeBySym }).map((r) => r.signal);
+  for (const rs of rankedSignals) sigBySym.set(rs.symbol.toUpperCase(), rs);
 
   if (blackSwanShock.severity === "NONE") {
     const convexRes = runConvexityAccelerator({
