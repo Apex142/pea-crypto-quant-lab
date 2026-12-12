@@ -13,6 +13,8 @@ const SOLID_FILES = [
   "src/lib/crypto/quant/alpha-ranker.ts",
   "src/lib/crypto/quant/portfolio-optimizer.ts",
   "src/lib/crypto/quant/convexity-accelerator.ts",
+  "src/lib/crypto/quant/execution-cost-guard.ts",
+  "src/lib/crypto/quant/portfolio-risk-budget.ts",
   "src/lib/crypto/db/pg-pool.ts",
   "src/lib/crypto/db/cloud-sync.ts",
   "src/lib/crypto/execution/binance-scanner.ts",
