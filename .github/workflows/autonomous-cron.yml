@@ -2,15 +2,18 @@ name: Crypto Autonomous Agent H24 Cron
 
 on:
   schedule:
-    # Runs every 5 minutes, 24/7 — calls Vercel /api/crypto/cron which checks the
-    # persisted ON/OFF switch and cadence saved in Neon Postgres.
-    - cron: "*/5 * * * *"
+    # Off-peak 15-min schedule (avoids :00/:05/:10 GitHub Actions global congestion & aggressive throttling)
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: crypto-autonomous-cron
+  cancel-in-progress: false
 
 jobs:
   trigger-autonomous-cycle:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
       - name: Trigger Vercel Autonomous Cron
         env:
@@ -18,8 +21,11 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           if [ -n "$CRON_SECRET" ]; then
-            curl -fsS --max-time 65 -H "Authorization: Bearer ${CRON_SECRET}" "${APP_URL}/api/crypto/cron"
+            curl -fsS --retry 2 --retry-delay 5 --max-time 65 \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "${APP_URL}/api/crypto/cron"
           else
-            curl -fsS --max-time 65 "${APP_URL}/api/crypto/cron"
+            curl -fsS --retry 2 --retry-delay 5 --max-time 65 \
+              "${APP_URL}/api/crypto/cron"
           fi
           echo ""

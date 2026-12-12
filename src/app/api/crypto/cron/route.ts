@@ -39,7 +39,8 @@ export async function GET(req: Request) {
 
     if (!force && control.lastRunAt) {
       const elapsedMin = (Date.now() - new Date(control.lastRunAt).getTime()) / 60_000;
-      const minWait = Math.max(1, control.cadenceMin - 1.2);
+      const jitterTolerance = Math.min(2.0, control.cadenceMin * 0.25);
+      const minWait = Math.max(1, control.cadenceMin - jitterTolerance);
       if (Number.isFinite(elapsedMin) && elapsedMin < minWait) {
         const nextRunAt = new Date(new Date(control.lastRunAt).getTime() + control.cadenceMin * 60_000).toISOString();
         return NextResponse.json({
@@ -92,3 +93,5 @@ export async function GET(req: Request) {
     );
   }
 }
+
+export const POST = GET;
