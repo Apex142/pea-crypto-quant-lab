@@ -10,8 +10,8 @@ const EXCLUDED_BASE_ASSETS = new Set([
 
 const LEVERAGED_SUFFIX = /(UP|DOWN|BULL|BEAR|[235][LS])$/;
 
-export const DYNAMIC_UNIVERSE_MIN_VOL_USD = 8_000_000;
-export const DYNAMIC_UNIVERSE_MIN_TRADES_24H = 5_000;
+export const DYNAMIC_UNIVERSE_MIN_VOL_USD = 1_000_000;
+export const DYNAMIC_UNIVERSE_MIN_TRADES_24H = 1_500;
 export const DYNAMIC_UNIVERSE_MAX_ASSETS = 140;
 
 interface RawBinance24hTicker {
@@ -37,7 +37,7 @@ export function isInstitutionalSpotUsdtSymbol(binanceSymbol: string, quoteVolUsd
 /**
  * Single-Request Institutional Universe Discovery (<= 200 lines):
  * Fetches ALL Spot USDT tickers in ONE fast Binance call (~350ms), filters strictly for
- * institutional liquidity (>=$8M 24h volume, >=5,000 trades/24h, zero stablecoins/leveraged tokens),
+ * institutional liquidity (>=$1M 24h volume, >=1,500 trades/24h, zero stablecoins/leveraged tokens),
  * reuses existing asset_keys for watchlist/held coins, and auto-registers up to 140+ liquid cryptos.
  */
 export async function refreshDynamicBinanceUniverse(db: Database.Database): Promise<LiveTickerQuote[]> {
@@ -53,14 +53,17 @@ export async function refreshDynamicBinanceUniverse(db: Database.Database): Prom
     .all() as Array<{ asset_key: string }>;
 
   const byBinance = new Map(existingRows.map((r) => [r.binance_symbol.toUpperCase(), r]));
-  const protectedKeys = new Set([...watchRows.map((r) => r.asset_key), ...heldRows.map((r) => r.asset_key)]);
+  const heldKeys = new Set(heldRows.map((r) => r.asset_key));
+  const protectedKeys = new Set([...watchRows.map((r) => r.asset_key), ...heldKeys]);
 
   const res = await fetch("https://data-api.binance.vision/api/v3/ticker/24hr", {
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(8_000),
   });
   if (!res.ok) throw new Error(`Binance Full Universe HTTP ${res.status}`);
 
-  const allTickers = (await res.json()) as RawBinance24hTicker[];
+  const rawJson = await res.json();
+  if (!Array.isArray(rawJson)) throw new Error("Binance Full Universe malformed payload");
+  const allTickers = rawJson as RawBinance24hTicker[];
   const now = new Date().toISOString();
 
   const qualified: Array<{
@@ -76,7 +79,8 @@ export async function refreshDynamicBinanceUniverse(db: Database.Database): Prom
   }> = [];
 
   for (const t of allTickers) {
-    const symPair = (t.symbol ?? "").toUpperCase();
+    if (!t || typeof t.symbol !== "string") continue;
+    const symPair = t.symbol.toUpperCase();
     if (!symPair.endsWith("USDT")) continue;
     const price = Number(t.lastPrice);
     const chg = Number(t.priceChangePercent);
@@ -98,34 +102,35 @@ export async function refreshDynamicBinanceUniverse(db: Database.Database): Prom
       binanceSymbol: symPair,
       price,
       chg: Number.isFinite(chg) ? chg : 0,
-      hi: Number.isFinite(hi) ? hi : price,
-      lo: Number.isFinite(lo) ? lo : price,
-      qVol: Number.isFinite(qVol) ? qVol : 0,
+      hi: Number.isFinite(hi) && hi >= price ? hi : price,
+      lo: Number.isFinite(lo) && lo > 0 && lo <= price ? lo : price,
+      qVol: Number.isFinite(qVol) && qVol >= 0 ? qVol : 0,
       isNew: !existing,
     });
   }
 
-  // Always keep protected coins + top liquid pairs up to DYNAMIC_UNIVERSE_MAX_ASSETS
+  // Always keep ALL held coins + protected watchlist + top liquid pairs up to DYNAMIC_UNIVERSE_MAX_ASSETS
   qualified.sort((a, b) => {
-    const ap = protectedKeys.has(a.assetKey) ? 1 : 0;
-    const bp = protectedKeys.has(b.assetKey) ? 1 : 0;
-    if (ap !== bp) return bp - ap;
+    const ah = heldKeys.has(a.assetKey) ? 2 : protectedKeys.has(a.assetKey) ? 1 : 0;
+    const bh = heldKeys.has(b.assetKey) ? 2 : protectedKeys.has(b.assetKey) ? 1 : 0;
+    if (ah !== bh) return bh - ah;
     return b.qVol - a.qVol;
   });
-  const selected = qualified.slice(0, DYNAMIC_UNIVERSE_MAX_ASSETS);
+  const limit = Math.max(DYNAMIC_UNIVERSE_MAX_ASSETS, heldKeys.size + watchRows.length);
+  const selected = qualified.slice(0, limit);
 
   withCryptoTransaction(db, () => {
     const ins = db.prepare(
       `INSERT OR IGNORE INTO crypto_assets
-       (asset_key, symbol, name, chain, contract_address, coingecko_id, binance_symbol, yahoo_symbol, asset_type, last_price_usd, price_change_24h_pct, volume_24h_usd, updated_at)
-       VALUES (?, ?, ?, 'binance', '-', ?, ?, NULL, 'SPOT', ?, ?, ?, ?)`
+       (asset_key, symbol, name, chain, contract, coingecko_id, binance_symbol, yahoo_symbol, last_price_usd, price_change_24h_pct, volume_24h_usd, updated_at)
+       VALUES (?, ?, ?, 'binance', '-', NULL, ?, NULL, ?, ?, ?, ?)`
     );
     const upd = db.prepare(
       `UPDATE crypto_assets SET last_price_usd = ?, price_change_24h_pct = ?, volume_24h_usd = ?, updated_at = ? WHERE asset_key = ?`
     );
     for (const q of selected) {
       if (q.isNew) {
-        ins.run(q.assetKey, q.symbol, `${q.symbol} (Binance Spot)`, q.symbol.toLowerCase(), q.binanceSymbol, q.price, q.chg, q.qVol, now);
+        ins.run(q.assetKey, q.symbol, `${q.symbol} (Binance Spot)`, q.binanceSymbol, q.price, q.chg, q.qVol, now);
       }
       upd.run(q.price, q.chg, q.qVol, now, q.assetKey);
     }

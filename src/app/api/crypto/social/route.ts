@@ -9,6 +9,8 @@ import {
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
+let lastForcedRefreshMs = 0;
+
 /**
  * GET /api/crypto/social?refresh=1
  * Serves live 100% free zero-account Social Mood (Mastodon + Reddit + HackerNews + CoinGecko Trending
@@ -18,13 +20,18 @@ export async function GET(req: NextRequest) {
   try {
     await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
-    const forceRefresh = req.nextUrl.searchParams.get("refresh") === "1";
+    const wantRefresh = req.nextUrl.searchParams.get("refresh") === "1";
     const cached = loadCachedSocialMoodSnapshot(db);
-    const ageMin = cached ? (Date.now() - Date.parse(cached.observedAt)) / 60_000 : 999;
+    const parsedTs = cached ? Date.parse(cached.observedAt) : NaN;
+    const ageMin = Number.isFinite(parsedTs) ? (Date.now() - parsedTs) / 60_000 : 999;
+    const cacheInvalidOrStale = !cached || !Number.isFinite(ageMin) || ageMin < -5 || ageMin > 10;
+    const canForce = wantRefresh && Date.now() - lastForcedRefreshMs >= 30_000;
 
-    const snapshot = forceRefresh || !cached || ageMin > 10
-      ? await syncSocialMoodAndCrowdPositioning(db)
-      : cached;
+    let snapshot = cached;
+    if (canForce || cacheInvalidOrStale) {
+      if (wantRefresh) lastForcedRefreshMs = Date.now();
+      snapshot = await syncSocialMoodAndCrowdPositioning(db);
+    }
 
     return NextResponse.json({ ok: true, snapshot });
   } catch (err) {

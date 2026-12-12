@@ -109,7 +109,10 @@ export function executeValidatedDecisions(params: {
       actionsExecuted.push(`[Garde-Fou Quant] Achat ${sym} bloqué (sous EMA50 4h et hors Capitulation Extrême).`);
       continue;
     }
-    if (!sig) continue;
+    if (!sig || sig.quoteVolume24hUsd < 1_000_000 || /Listing trop récent|Historique 4h\/1h insuffisant/i.test(sig.reason)) {
+      if (sig) actionsExecuted.push(`[Garde-Fou Éligibilité] ${dec.action} ${sym} bloqué (${sig.reason}).`);
+      continue;
+    }
 
     const feat = getFeatures(sig);
     // F2 — Choppiness & Kaufman Efficiency Ratio Shield (eliminates whipsaw fee bleed in pure chop)
@@ -165,7 +168,9 @@ export function executeValidatedDecisions(params: {
       ? Math.max(0.025, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd)
       : Math.max(0.025, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
 
-    const crowdingScale = side === "LONG" && socialMood?.summary.crowdingEuphoriaFlag ? 0.75 : 1.0;
+    const socialAgeMin = socialMood ? (Date.now() - Date.parse(socialMood.observedAt)) / 60_000 : 999;
+    const socialFresh = Boolean(socialMood && Number.isFinite(socialAgeMin) && socialAgeMin >= -5 && socialAgeMin <= 90 && socialMood.summary.effectiveSampleSize >= 5);
+    const crowdingScale = side === "LONG" && socialFresh && socialMood?.summary.crowdingEuphoriaFlag ? 0.75 : 1.0;
     const sizing = mlModel.computeKellySizing({
       features: feat, side, equityUsd: liveProj.totalEquityUsd, cashUsd: liveProj.cashUsd,
       currentGrossExposureUsd: liveProj.positionsValueUsd,

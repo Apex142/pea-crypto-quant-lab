@@ -61,7 +61,7 @@ export function scoreSingleSocialPost(text: string): { polarity: number; hype: n
   const normKey = clean.toLowerCase().replace(/[^a-z0-9]+/g, " ").slice(0, 64).trim();
   const quality = SPAM_PATTERNS.test(clean) ? 0.1 : clean.length < 18 ? 0.35 : 1.0;
 
-  const tokens = clean.toLowerCase().replace(/[^a-z0-9éèêàç]+/g, " ").split(" ").filter(Boolean);
+  const tokens = clean.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter(Boolean);
   let polSum = 0;
   let matched = 0;
   let hypeHits = 0;
@@ -84,7 +84,7 @@ export function scoreSingleSocialPost(text: string): { polarity: number; hype: n
 export function aggregateSocialMoodAndPositioning(
   posts: RawSocialPost[],
   positioning: CrowdPositioningInput,
-  trendingCount = 0
+  _trendingCount = 0
 ): SocialMoodScoreSummary {
   const seen = new Set<string>();
   const authorCounts = new Map<string, number>();
@@ -97,21 +97,26 @@ export function aggregateSocialMoodAndPositioning(
   let uniqueClusters = 0;
 
   for (const p of posts) {
+    if (!p || typeof p.text !== "string") continue;
     const s = scoreSingleSocialPost(p.text);
     if (!s.normKey || seen.has(s.normKey)) continue;
-    seen.add(s.normKey);
 
-    // Cap per-author dominance (anti-bot/shill burst protection)
-    const authKey = `${p.source}:${(p.author ?? "anon").toLowerCase()}`;
-    const prevAuth = authorCounts.get(authKey) ?? 0;
-    if (prevAuth >= 3) continue;
-    authorCounts.set(authKey, prevAuth + 1);
+    // Cap per-author dominance when author metadata exists (anti-bot/shill burst protection)
+    if (p.author) {
+      const authKey = `${p.source}:${p.author.toLowerCase()}`;
+      const prevAuth = authorCounts.get(authKey) ?? 0;
+      if (prevAuth >= 3) continue;
+      authorCounts.set(authKey, prevAuth + 1);
+    }
 
-    const decay = Math.exp(-Math.max(0, p.ageHours) / 18);
-    const engBoost = Math.min(3.0, 1 + Math.log(1 + Math.max(0, p.engagement ?? 0)));
+    const safeAgeH = Number.isFinite(p.ageHours) ? Math.max(0, p.ageHours) : 12;
+    const safeEng = Number.isFinite(p.engagement) ? Math.max(0, p.engagement ?? 0) : 0;
+    const decay = Math.exp(-safeAgeH / 18);
+    const engBoost = Math.min(3.0, 1 + Math.log(1 + safeEng));
     const w = s.quality * decay * engBoost;
-    if (w <= 0) continue;
+    if (!Number.isFinite(w) || w <= 0) continue;
 
+    seen.add(s.normKey);
     uniqueClusters++;
     wTotal += w;
     wSqTotal += w * w;
@@ -134,14 +139,17 @@ export function aggregateSocialMoodAndPositioning(
   const tLs = positioning.btcTopTraderLsRatio;
   const taker = positioning.btcTakerBuySellRatio;
   const cohortDivergenceLog =
-    gLs && gLs > 0 && tLs && tLs > 0 ? Number((Math.log(tLs) - Math.log(gLs)).toFixed(3)) : 0;
+    gLs !== null && tLs !== null && Number.isFinite(gLs) && Number.isFinite(tLs) && gLs > 0 && tLs > 0
+      ? Number((Math.log(tLs) - Math.log(gLs)).toFixed(3))
+      : 0;
 
-  // Conditional Extreme Gates (Codex Rule 6)
+  // Conditional Extreme Gates (Codex-Hardened: require finite confirmation, no feed-shape triggers)
   const crowdingEuphoriaFlag = Boolean(
-    (hypeScore >= 0.28 || moodScore >= 0.38) && ((gLs !== null && gLs >= 2.2) || (trendingCount >= 10 && hypeScore >= 0.35))
+    (hypeScore >= 0.28 || moodScore >= 0.38) &&
+      ((gLs !== null && Number.isFinite(gLs) && gLs >= 2.2) || (hypeScore >= 0.35 && moodScore >= 0.45 && effectiveSampleSize >= 8))
   );
   const contrarianPanicCandidate = Boolean(
-    moodScore <= -0.18 && cohortDivergenceLog >= 0.12 && (taker === null || taker >= 1.02)
+    moodScore <= -0.18 && cohortDivergenceLog >= 0.12 && taker !== null && Number.isFinite(taker) && taker >= 1.02
   );
 
   const moodLabel: SocialMoodScoreSummary["moodLabel"] = crowdingEuphoriaFlag

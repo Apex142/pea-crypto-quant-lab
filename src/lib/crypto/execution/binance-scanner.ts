@@ -98,26 +98,25 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
     safeFetch(`https://data-api.binance.vision/api/v3/klines?symbol=${q.binanceSymbol}&interval=15m&limit=40`),
   ]);
 
-  if (!res4h?.ok || !res1h?.ok) {
+  const k4 = res4h?.ok ? ((await res4h.json().catch(() => [])) as Array<Array<string | number>>) : [];
+  const k1 = res1h?.ok ? ((await res1h.json().catch(() => [])) as Array<Array<string | number>>) : [];
+  const k15 = res15m?.ok ? ((await res15m.json().catch(() => [])) as Array<Array<string | number>>) : [];
+  if (!Array.isArray(k4) || !Array.isArray(k1) || k4.length < 20 || k1.length < 10) {
     return {
       assetKey: q.assetKey, symbol: q.symbol, binanceSymbol: q.binanceSymbol, priceUsd: q.priceUsd,
       change24hPct: q.change24hPct, quoteVolume24hUsd: q.quoteVolume24hUsd, rvol1h: 1, rsi15m: 50,
-      aboveVwap15m: q.change24hPct >= 0, atr4hPct: Math.max(2, q.range24hPct * 0.5), aboveEma50_4h: q.change24hPct > 0,
+      aboveVwap15m: false, atr4hPct: Math.max(2, q.range24hPct * 0.5), aboveEma50_4h: false,
       breakout4h: false, breakdown4h: false, chandelierStop4h: Number((q.priceUsd * 0.92).toPrecision(6)),
-      chandelierShortStop4h: Number((q.priceUsd * 1.08).toPrecision(6)), explosiveScore: 30, shortScore: 30,
-      takerBuyPressure: 0, action: "WATCH", reason: "Données intraday partielles (timeout réseau) — surveillance uniquement.",
+      chandelierShortStop4h: Number((q.priceUsd * 1.08).toPrecision(6)), explosiveScore: 0, shortScore: 0,
+      takerBuyPressure: 0, action: "AVOID", reason: "Historique 4h/1h insuffisant ou timeout — exclu par sécurité.",
     };
   }
-
-  const k4 = (await res4h.json().catch(() => [])) as Array<Array<string | number>>;
-  const k1 = (await res1h.json().catch(() => [])) as Array<Array<string | number>>;
-  const k15 = res15m?.ok ? ((await res15m.json().catch(() => [])) as Array<Array<string | number>>) : [];
   const closes4 = k4.map((c) => Number(c[4]));
   const highs4 = k4.map((c) => Number(c[2]));
   const lows4 = k4.map((c) => Number(c[3]));
 
   let rsi15m = 50; let aboveVwap15m = q.change24hPct >= 0; let return15mPct = 0;
-  if (k15.length >= 20) {
+  if (Array.isArray(k15) && k15.length >= 20) {
     const c15 = k15.map((c) => Number(c[4]));
     const prev15 = c15[c15.length - 2] ?? q.priceUsd;
     return15mPct = prev15 > 0 ? Number((((q.priceUsd - prev15) / prev15) * 100).toFixed(2)) : 0;
@@ -126,7 +125,7 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
       const diff = c15[i] - c15[i - 1];
       if (diff > 0) gains += diff; else losses -= diff;
     }
-    rsi15m = Number((100 - 100 / (1 + (losses > 1e-12 ? gains / losses : 100))).toFixed(1));
+    rsi15m = gains <= 1e-12 && losses <= 1e-12 ? 50 : losses <= 1e-12 ? 100 : Number((100 - 100 / (1 + gains / losses)).toFixed(1));
     let pv = 0; let vv = 0;
     for (const bar of k15.slice(-24)) {
       const v = Number(bar[5]);

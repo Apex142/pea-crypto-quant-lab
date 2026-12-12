@@ -152,7 +152,7 @@ describe("Failure-Mode Institutional Defenses (F1-F6 + TSMOM + Carver Buffer)", 
     expect(isInstitutionalSpotUsdtSymbol("FDUSDUSDT", 500_000_000, 100_000)).toBe(false);
     expect(isInstitutionalSpotUsdtSymbol("BTCUPUSDT", 50_000_000, 20_000)).toBe(false);
     expect(isInstitutionalSpotUsdtSymbol("WBTCUSDT", 50_000_000, 20_000)).toBe(false);
-    expect(isInstitutionalSpotUsdtSymbol("TINYUSDT", 2_000_000, 10_000)).toBe(false);
+    expect(isInstitutionalSpotUsdtSymbol("TINYUSDT", 500_000, 10_000)).toBe(false);
     expect(isInstitutionalSpotUsdtSymbol("BOTUSDT", 20_000_000, 800)).toBe(false);
   });
 
@@ -220,5 +220,20 @@ describe("Failure-Mode Institutional Defenses (F1-F6 + TSMOM + Carver Buffer)", 
     );
     expect(panic.contrarianPanicCandidate).toBe(true);
     expect(panic.cohortDivergenceLog).toBeGreaterThan(0.12);
+
+    // Anonymous RSS posts (e.g. Reddit without author metadata) must NOT be capped at 3
+    const anonPosts = Array.from({ length: 8 }, (_, idx) => ({
+      source: "Reddit",
+      text: `Bitcoin institutional adoption rally report number ${idx + 1} today`,
+      ageHours: 2,
+      engagement: 5,
+    }));
+    const anonSummary = aggregateSocialMoodAndPositioning(
+      anonPosts,
+      { btcGlobalLsRatio: 1.2, btcTopTraderLsRatio: 1.3, btcTakerBuySellRatio: 1.0, ethGlobalLsRatio: null, ethTopTraderLsRatio: null },
+      5
+    );
+    expect(anonSummary.uniqueClusters).toBe(8);
+    expect(anonSummary.perSourceMood["Reddit"]?.count).toBe(8);
   });
 });

@@ -136,33 +136,52 @@ export async function syncSocialMoodAndCrowdPositioning(db: Database.Database): 
   if (positioning.btcGlobalLsRatio) sourcesOk.push("Binance Futures Crowd");
   else sourcesFailed.push("Binance Futures Crowd");
 
+  const bySourceCount = new Map<string, number>();
+  const topSocialHeadlines: Array<{ source: string; text: string }> = [];
+  for (const p of posts) {
+    const cnt = bySourceCount.get(p.source) ?? 0;
+    if (cnt >= 3 || topSocialHeadlines.length >= 8) continue;
+    bySourceCount.set(p.source, cnt + 1);
+    topSocialHeadlines.push({ source: p.source, text: p.text.slice(0, 140) });
+  }
+
   const summary = aggregateSocialMoodAndPositioning(posts, positioning, trendingCoins.length);
+  const fetchedAt = new Date().toISOString();
   const snapshot: SocialMoodSnapshot = {
-    observedAt: now,
+    observedAt: fetchedAt,
     summary,
     trendingCoins,
     positioning,
-    topSocialHeadlines: posts.slice(0, 8).map((p) => ({ source: p.source, text: p.text.slice(0, 140) })),
+    topSocialHeadlines,
     sourcesOk,
     sourcesFailed,
   };
 
-  withCryptoTransaction(db, () => {
-    db.prepare(
-      `INSERT INTO crypto_config (key, value, updated_at) VALUES ('social_mood_snapshot', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-    ).run(JSON.stringify(snapshot), now);
+  if (sourcesOk.length === 0) return loadCachedSocialMoodSnapshot(db) ?? snapshot;
 
-    const insMacro = db.prepare(
-      `INSERT OR REPLACE INTO crypto_macro_snapshots (series_id, observed_at, value, unit, source, payload_sha256)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    );
-    const hash = crypto.createHash("sha256").update(JSON.stringify(summary)).digest("hex").slice(0, 16);
-    insMacro.run("CRYPTO_SOCIAL_MOOD", now, summary.moodScore, "score", "social_composite", hash);
-    if (positioning.btcGlobalLsRatio !== null) insMacro.run("CRYPTO_CROWD_LS_RATIO", now, positioning.btcGlobalLsRatio, "ratio", "binance_futures", hash);
-    if (positioning.btcTopTraderLsRatio !== null) insMacro.run("CRYPTO_TOP_TRADER_LS", now, positioning.btcTopTraderLsRatio, "ratio", "binance_futures", hash);
-    if (positioning.btcTakerBuySellRatio !== null) insMacro.run("CRYPTO_TAKER_BUY_SELL", now, positioning.btcTakerBuySellRatio, "ratio", "binance_futures", hash);
-  });
+  try {
+    withCryptoTransaction(db, () => {
+      db.prepare(
+        `INSERT INTO crypto_config (key, value, updated_at) VALUES ('social_mood_snapshot', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      ).run(JSON.stringify(snapshot), fetchedAt);
+
+      const insMacro = db.prepare(
+        `INSERT INTO crypto_macro_snapshots
+         (series_id, observed_at, available_at, value, unit, source, fetched_at, payload_sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(series_id, observed_at, source) DO UPDATE SET
+           value = excluded.value, fetched_at = excluded.fetched_at, payload_sha256 = excluded.payload_sha256`
+      );
+      const sha = (payload: unknown) => crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+      insMacro.run("CRYPTO_SOCIAL_MOOD", fetchedAt, fetchedAt, summary.moodScore, "score", "social_composite", fetchedAt, sha(summary));
+      if (positioning.btcGlobalLsRatio !== null) insMacro.run("CRYPTO_CROWD_LS_RATIO", fetchedAt, fetchedAt, positioning.btcGlobalLsRatio, "ratio", "binance_futures", fetchedAt, sha({ k: "gLs", v: positioning.btcGlobalLsRatio }));
+      if (positioning.btcTopTraderLsRatio !== null) insMacro.run("CRYPTO_TOP_TRADER_LS", fetchedAt, fetchedAt, positioning.btcTopTraderLsRatio, "ratio", "binance_futures", fetchedAt, sha({ k: "tLs", v: positioning.btcTopTraderLsRatio }));
+      if (positioning.btcTakerBuySellRatio !== null) insMacro.run("CRYPTO_TAKER_BUY_SELL", fetchedAt, fetchedAt, positioning.btcTakerBuySellRatio, "ratio", "binance_futures", fetchedAt, sha({ k: "taker", v: positioning.btcTakerBuySellRatio }));
+    });
+  } catch {
+    // Non-fatal: still return live snapshot even if persistence fails
+  }
 
   return snapshot;
 }

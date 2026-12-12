@@ -83,15 +83,14 @@ export async function GET(req: Request) {
         });
       }
       fenceToken = lease.fenceToken;
+      await hydrateCryptoDbFromCloud();
     }
 
     const preferredBrain =
-      control.brain === "QUANT"
-        ? "QUANT"
+      control.brain === "QUANT" || control.brain === "CODEX" || control.brain === "GEMINI"
+        ? control.brain
         : process.env.GEMINI_API_KEY?.trim()
         ? "GEMINI"
-        : control.brain === "CODEX"
-        ? "CODEX"
         : "AUTO";
 
     const report = await runAutonomousAiTradingCycle(db, { preferredBrain });
