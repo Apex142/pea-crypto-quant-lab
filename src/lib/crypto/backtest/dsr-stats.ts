@@ -107,6 +107,10 @@ export function buildScenarioMetrics(params: {
   const lcb95 = blockBootstrapLcb95(dailyRets, 10, 200);
   const pf = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 9.99 : 0;
 
+  const activeDays = dailyRets.filter((r) => Math.abs(r) > 1e-12).length;
+  const winDenom = activeDays > 0 ? activeDays : trades;
+  const winRatePct = winDenom > 0 ? Number(Math.min(100, (wins / winDenom) * 100).toFixed(1)) : 0;
+
   return {
     costMultiplier,
     perSideCostPct: Number((perSideCost * 100).toFixed(2)),
@@ -118,7 +122,7 @@ export function buildScenarioMetrics(params: {
     deflatedSharpeProb: dsr,
     bootstrapDailyLcb95Pct: lcb95,
     tradesExecuted: trades,
-    winRatePct: trades > 0 ? Number(((wins / trades) * 100).toFixed(1)) : 0,
+    winRatePct,
     profitFactor: Number(pf.toFixed(2)),
     passesInstitutionalGate: totalRetPct > 0 && sharpeAnn >= 0.8 && dsr >= 0.85 && pf >= 1.25,
   };

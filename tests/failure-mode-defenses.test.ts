@@ -97,6 +97,8 @@ describe("Failure-Mode Institutional Defenses (F1-F6 + TSMOM + Carver Buffer)", 
     expect(report.stressed2x.totalReturnPct).toBeLessThanOrEqual(report.normal1x.totalReturnPct + 0.5);
     expect(report.normal1x.deflatedSharpeProb).toBeGreaterThanOrEqual(0);
     expect(report.normal1x.deflatedSharpeProb).toBeLessThanOrEqual(1);
+    expect(report.normal1x.winRatePct).toBeGreaterThanOrEqual(0);
+    expect(report.normal1x.winRatePct).toBeLessThanOrEqual(100);
     expect(report.leaveOneOut).toHaveLength(3);
 
     const dsrFlat = computeDeflatedSharpeRatio(Array.from({ length: 100 }, () => 0));
