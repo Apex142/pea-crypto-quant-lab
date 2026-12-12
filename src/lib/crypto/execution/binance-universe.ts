@@ -6,7 +6,7 @@ const EXCLUDED_BASE_ASSETS = new Set([
   "USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "USDE", "USD1", "RLUSD", "XUSD", "BFUSD",
   "PYUSD", "USDS", "USTC", "EUR", "AEUR", "EURI", "GBP", "TRY", "BRL", "ARS", "PLN", "RON",
   "WBTC", "WETH", "WBETH", "STETH", "BNSOL", "PAXG", "XAUT",
-  "SOXLB", "SPCXB", "TSLAB", "NVDAX", "AAPLX", "MSTRB", "COINB", "QQQB", "SPYB", "AMZNB", "METAB",
+  "SOXLB", "SPCXB", "TSLAB", "NVDAB", "NVDAX", "AAPLX", "MSTRB", "COINB", "QQQB", "SPYB", "AMZNB", "METAB",
 ]);
 
 const LEVERAGED_SUFFIX = /(UP|DOWN|BULL|BEAR|[235][LS])$/;

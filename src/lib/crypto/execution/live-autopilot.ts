@@ -54,13 +54,15 @@ export async function runLiveAutoPilotCycle(
   const heldKeys = new Set(projBefore.positions.map((p) => p.assetKey));
   const anchorSyms = new Set(["BTC", "ETH", "SOL", "BNB"]);
   const candidates = quotes
-    .filter((q) => q.quoteVolume24hUsd >= 8_000_000 || heldKeys.has(q.assetKey) || anchorSyms.has(q.symbol.toUpperCase()))
+    .filter((q) => q.quoteVolume24hUsd >= 1_000_000 || heldKeys.has(q.assetKey) || anchorSyms.has(q.symbol.toUpperCase()))
     .sort((a, b) => {
-      const aPri = heldKeys.has(a.assetKey) ? 2000 : anchorSyms.has(a.symbol.toUpperCase()) ? 900 : 0;
-      const bPri = heldKeys.has(b.assetKey) ? 2000 : anchorSyms.has(b.symbol.toUpperCase()) ? 900 : 0;
-      const aScore = aPri + a.range24hPct + Math.abs(a.change24hPct) + Math.min(8, Math.log10(Math.max(1e6, a.quoteVolume24hUsd)) - 6);
-      const bScore = bPri + b.range24hPct + Math.abs(b.change24hPct) + Math.min(8, Math.log10(Math.max(1e6, b.quoteVolume24hUsd)) - 6);
-      return bScore - aScore;
+      const score = (q: LiveTickerQuote) => {
+        const pri = heldKeys.has(q.assetKey) ? 2000 : anchorSyms.has(q.symbol.toUpperCase()) ? 900 : 0;
+        const nearHigh = q.high24h > 0 && q.priceUsd >= q.high24h * 0.985 && q.change24hPct > 1.0 ? 14 : 0;
+        const nearLow = q.low24h > 0 && q.priceUsd <= q.low24h * 1.015 && q.change24hPct < -2.0 ? 10 : 0;
+        return pri + nearHigh + nearLow + q.range24hPct + Math.abs(q.change24hPct) * 1.4 + Math.min(8, Math.log10(Math.max(1e6, q.quoteVolume24hUsd)) - 6);
+      };
+      return score(b) - score(a);
     })
     .slice(0, 24);
 
