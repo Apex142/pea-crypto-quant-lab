@@ -14,7 +14,7 @@ export interface SocialMoodSnapshot {
   summary: SocialMoodScoreSummary;
   trendingCoins: Array<{ symbol: string; name: string; rank: number | null; priceChg24hPct: number | null }>;
   positioning: CrowdPositioningInput & { mempoolFastFeeSatVb: number | null };
-  topSocialHeadlines: Array<{ source: string; text: string }>;
+  topSocialHeadlines: Array<{ source: string; text: string; seenAt?: string }>;
   sourcesOk: string[];
   sourcesFailed: string[];
 }
@@ -136,28 +136,31 @@ export async function syncSocialMoodAndCrowdPositioning(db: Database.Database): 
   if (positioning.btcGlobalLsRatio) sourcesOk.push("Binance Futures Crowd");
   else sourcesFailed.push("Binance Futures Crowd");
 
-  const bySourceCount = new Map<string, number>();
-  const topSocialHeadlines: Array<{ source: string; text: string }> = [];
+  const fetchedAt = new Date().toISOString();
+  const prevSnap = loadCachedSocialMoodSnapshot(db);
+  const seenHeadlines = new Set<string>();
+  const topSocialHeadlines: Array<{ source: string; text: string; seenAt?: string }> = [];
+  const pushUnique = (source: string, text: string, seenAt?: string) => {
+    const clean = text.slice(0, 160).trim();
+    const k = clean.toLowerCase().replace(/[^a-z0-9]+/g, " ").slice(0, 56);
+    if (!k || seenHeadlines.has(k) || topSocialHeadlines.length >= 40) return;
+    seenHeadlines.add(k);
+    topSocialHeadlines.push({ source, text: clean, seenAt: seenAt ?? fetchedAt });
+  };
+  const bySrc = new Map<string, number>();
   for (const p of posts) {
-    const cnt = bySourceCount.get(p.source) ?? 0;
-    if (cnt >= 3 || topSocialHeadlines.length >= 8) continue;
-    bySourceCount.set(p.source, cnt + 1);
-    topSocialHeadlines.push({ source: p.source, text: p.text.slice(0, 140) });
+    const cnt = bySrc.get(p.source) ?? 0;
+    if (cnt >= 10) continue;
+    bySrc.set(p.source, cnt + 1);
+    pushUnique(p.source, p.text, fetchedAt);
   }
+  for (const old of prevSnap?.topSocialHeadlines ?? []) pushUnique(old.source, old.text, old.seenAt);
 
   const summary = aggregateSocialMoodAndPositioning(posts, positioning, trendingCoins.length);
-  const fetchedAt = new Date().toISOString();
   const snapshot: SocialMoodSnapshot = {
-    observedAt: fetchedAt,
-    summary,
-    trendingCoins,
-    positioning,
-    topSocialHeadlines,
-    sourcesOk,
-    sourcesFailed,
+    observedAt: fetchedAt, summary, trendingCoins, positioning, topSocialHeadlines, sourcesOk, sourcesFailed,
   };
-
-  if (sourcesOk.length === 0) return loadCachedSocialMoodSnapshot(db) ?? snapshot;
+  if (sourcesOk.length === 0) return prevSnap ?? snapshot;
 
   try {
     withCryptoTransaction(db, () => {

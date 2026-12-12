@@ -104,16 +104,16 @@ export function buildOptimizedAiDossier(params: {
   const newsRows = db
     .prepare(
       `SELECT title, source, published_at, related_symbols, summary
-       FROM crypto_news_items ORDER BY published_at DESC, id DESC LIMIT 18`
+       FROM crypto_news_items ORDER BY published_at DESC, id DESC LIMIT 35`
     )
     .all() as Array<{ title: string; source: string; published_at: string; related_symbols: string; summary: string }>;
 
   const rawSocial = loadCachedSocialMoodSnapshot(db);
   const socialAgeMin = rawSocial ? (Date.now() - Date.parse(rawSocial.observedAt)) / 60_000 : 999;
   const socialSnap = rawSocial && Number.isFinite(socialAgeMin) && socialAgeMin >= -5 && socialAgeMin <= 90 ? rawSocial : null;
-  const socialLines = (socialSnap?.topSocialHeadlines ?? []).slice(0, 5).map((h, idx) => `[S${idx + 1}] (${h.source}) ${h.text.slice(0, 120)}`).join("\n");
+  const socialLines = (socialSnap?.topSocialHeadlines ?? []).slice(0, 18).map((h, idx) => `[S${idx + 1}] (${h.source}) ${h.text.slice(0, 120)}`).join("\n");
   const untrustedNews = [
-    newsRows.map((n, i) => `[${i + 1}] (${n.source.slice(0, 24)} | ${n.published_at.slice(0, 16)} | ${n.related_symbols || "CRYPTO"}) ${n.title.slice(0, 120)} — ${(n.summary || "").slice(0, 100)}`).join("\n"),
+    newsRows.map((n, i) => `[${i + 1}] (${n.source.slice(0, 24)} | ${n.published_at.slice(0, 16)} | ${n.related_symbols || "CRYPTO"}) ${n.title.slice(0, 110)}`).join("\n"),
     socialLines ? `--- POSTS RÉSEAUX SOCIAUX (NON FIABLES) ---\n${socialLines}` : "",
   ].filter(Boolean).join("\n");
 
