@@ -25,7 +25,7 @@ export function recordMlExperience(
   params: {
     assetKey: string;
     symbol: string;
-    decisionAction: "BUY" | "SELL" | "SHORT" | "COVER" | "HOLD" | "SKIP";
+    decisionAction: "BUY" | "SELL" | "SHORT" | "COVER" | "HOLD" | "SKIP" | "SHADOW_BLOCKED_LONG" | "SHADOW_BLOCKED_SHORT";
     positionDirection?: "LONG" | "SHORT";
     brainUsed: string;
     entryPriceUsd: number;
@@ -58,11 +58,22 @@ export function recordMlExperience(
 }
 
 function scoreOutcomeAndMistake(
-  action: "BUY" | "SELL" | "SHORT" | "COVER" | "HOLD" | "SKIP",
+  action: string,
   holdDir: "LONG" | "SHORT",
   symbol: string,
   retPct: number
-): { outcome: number; mistakeType: string; lesson: string } {
+): { outcome: number | null; mistakeType: string; lesson: string } {
+  if (action === "SHADOW_BLOCKED_SHORT" || action === "SHADOW_BLOCKED_LONG") {
+    const hypNet = (action === "SHADOW_BLOCKED_SHORT" ? -retPct : retPct) - DIRECTIONAL_HURDLE_PCT;
+    return {
+      outcome: null,
+      mistakeType: "NONE",
+      lesson:
+        hypNet < 0
+          ? `[SHADOW_SAVED] Garde-fou validé sur ${symbol} (${action}) : perte évitée ${hypNet.toFixed(2)} %.`
+          : `[SHADOW_OBSERVED] Signal bloqué sur ${symbol} (${action}) aurait fait +${hypNet.toFixed(2)} %.`,
+    };
+  }
   let outcome = 1;
   let mistakeType = "NONE";
   let lesson = `Décision ${action} cohérente (${retPct >= 0 ? "+" : ""}${retPct.toFixed(2)} %).`;
@@ -142,15 +153,12 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
     for (const p of posRows) {
       openDirs.set(p.asset_key, p.direction === "SHORT" ? "SHORT" : "LONG");
     }
-  } catch {
-    // ignore if table absent in isolated unit test DB
-  }
+  } catch { /* ignore if table absent in isolated unit test DB */ }
 
   const now = new Date().toISOString();
   const upd = db.prepare(
     `UPDATE paper_ml_experiences
-     SET evaluated_at = ?, realized_price_usd = ?, realized_return_pct = ?,
-         outcome_label = ?, mistake_type = ?, lesson_note = ?
+     SET evaluated_at = ?, realized_price_usd = ?, realized_return_pct = ?, outcome_label = ?, mistake_type = ?, lesson_note = ?
      WHERE id = ?`
   );
 
@@ -159,14 +167,15 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
     for (const row of pending) {
       const retPct = ((row.last_price_usd - row.entry_price_usd) / row.entry_price_usd) * 100;
       let parsedDir: "LONG" | "SHORT" | null = null;
+      let shadowBlocked: "LONG" | "SHORT" | null = null;
       try {
-        const f = JSON.parse(row.features_json) as { _positionDirection?: string };
+        const f = JSON.parse(row.features_json) as { _positionDirection?: string; _shadowBlockedSide?: string };
         if (f._positionDirection === "SHORT" || f._positionDirection === "LONG") parsedDir = f._positionDirection;
-      } catch {
-        // ignore
-      }
+        if (f._shadowBlockedSide === "SHORT" || f._shadowBlockedSide === "LONG") shadowBlocked = f._shadowBlockedSide;
+      } catch { /* ignore */ }
       const holdDir: "LONG" | "SHORT" = parsedDir ?? openDirs.get(row.asset_key) ?? "LONG";
-      const { outcome, mistakeType, lesson } = scoreOutcomeAndMistake(row.decision_action, holdDir, row.symbol, retPct);
+      const effectiveAction = shadowBlocked ? `SHADOW_BLOCKED_${shadowBlocked}` : row.decision_action;
+      const { outcome, mistakeType, lesson } = scoreOutcomeAndMistake(effectiveAction, holdDir, row.symbol, retPct);
       upd.run(now, row.last_price_usd, Number(retPct.toFixed(3)), outcome, mistakeType, lesson, row.id);
       evaluated++;
     }
@@ -174,20 +183,11 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
   return evaluated;
 }
 
-export function loadRecentEvaluatedExperiences(
-  db: Database.Database,
-  limit = 600
-): { totalRecorded: number; evalRows: EvaluatedExperienceRow[] } {
+export function loadRecentEvaluatedExperiences(db: Database.Database, limit = 600): { totalRecorded: number; evalRows: EvaluatedExperienceRow[] } {
   const totalRow = db.prepare("SELECT COUNT(*) AS c FROM paper_ml_experiences").get() as { c: number };
-  const desc = db
-    .prepare(
-      `SELECT id, symbol, decision_action, features_json, outcome_label, mistake_type,
-              realized_return_pct, lesson_note, created_at, evaluated_at
-       FROM paper_ml_experiences
-       WHERE evaluated_at IS NOT NULL AND realized_return_pct IS NOT NULL
-       ORDER BY created_at DESC, id DESC
-       LIMIT ?`
-    )
-    .all(limit) as EvaluatedExperienceRow[];
+  const desc = db.prepare(
+    `SELECT id, symbol, decision_action, features_json, outcome_label, mistake_type, realized_return_pct, lesson_note, created_at, evaluated_at
+     FROM paper_ml_experiences WHERE evaluated_at IS NOT NULL AND realized_return_pct IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT ?`
+  ).all(limit) as EvaluatedExperienceRow[];
   return { totalRecorded: totalRow?.c ?? 0, evalRows: desc.reverse() };
 }

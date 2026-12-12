@@ -10,7 +10,16 @@ const SOLID_DIRS = [
 ];
 const SOLID_FILES = [
   "src/lib/crypto/quant/online-ml.ts",
+  "src/lib/crypto/quant/alpha-ranker.ts",
+  "src/lib/crypto/quant/portfolio-optimizer.ts",
+  "src/lib/crypto/quant/convexity-accelerator.ts",
+  "src/lib/crypto/db/pg-pool.ts",
+  "src/lib/crypto/db/cloud-sync.ts",
+  "src/lib/crypto/execution/binance-scanner.ts",
+  "src/lib/crypto/execution/tracker-30d.ts",
+  "src/lib/crypto/execution/live-autopilot.ts",
   "src/components/crypto/LiveProfitCockpit.tsx",
+  "src/components/crypto/MascotChatOverlay.tsx",
   "src/app/api/crypto/autonomous/route.ts",
   "src/app/api/crypto/cron/route.ts",
   "src/app/api/crypto/chat/route.ts",

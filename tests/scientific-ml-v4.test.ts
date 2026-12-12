@@ -104,7 +104,8 @@ describe("Scientific Quant ML v4 (Codex + Antigravity 20/20 Upgrade)", () => {
       drift: { status: "STABLE", pageHinkleyStat: 0.1, threshold: 0.45, riskDampener: 1.0, detail: "" },
     });
     expect(ok.notionalUsd).toBeGreaterThanOrEqual(10);
-    expect(ok.notionalUsd).toBeLessThanOrEqual(34);
+    expect(ok.notionalUsd).toBeLessThanOrEqual(42);
+    expect(ok.reason).toContain("A+ Kelly0.4");
     expect(ok.kellyFraction).toBeGreaterThan(0);
 
     // Wide 35% stop -> risk cap ($7.94) < $10 minimum -> MUST stay cash (0), NEVER round up!

@@ -11,6 +11,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
   const [lastActions, setLastActions] = useState<string[]>([]);
   const [aiCycles, setAiCycles] = useState<any[]>([]);
   const [mlSummary, setMlSummary] = useState<any>(null);
+  const [quantMetrics, setQuantMetrics] = useState<any>(null);
   const [brainMode, setBrainMode] = useState<BrainMode>("AUTO");
   const [aiCadenceMin, setAiCadenceMin] = useState<number>(5);
   const [autoPilotOn, setAutoPilotOn] = useState(false);
@@ -55,6 +56,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
         const ad = await autoRes.json();
         setAiCycles(ad.cycles ?? []);
         if (ad.mlSummary) setMlSummary(ad.mlSummary);
+        if (ad.quantMetrics) setQuantMetrics(ad.quantMetrics);
         if (ad.controlState) {
           setAutoPilotOn(Boolean(ad.controlState.enabled));
           if (["AUTO", "CODEX", "GEMINI", "QUANT"].includes(ad.controlState.brain)) {
@@ -110,6 +112,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
             setLastActions(payload.actionsExecuted ?? []);
             setAiCycles(payload.cycles ?? []);
             if (payload.mlSummary) setMlSummary(payload.mlSummary);
+            if (payload.quantMetrics) setQuantMetrics(payload.quantMetrics);
             setLastRunAtIso(payload.controlState?.lastRunAt ?? new Date().toISOString());
             const st = payload.contextStats;
             setMsg(
@@ -170,6 +173,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
     lastActions,
     aiCycles,
     mlSummary,
+    quantMetrics,
     brainMode,
     setBrainMode,
     aiCadenceMin,

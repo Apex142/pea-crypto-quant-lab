@@ -2,9 +2,10 @@
 
 import React from "react";
 import { Activity, Brain, ShieldAlert } from "lucide-react";
+import LiveQuantMetricsBar from "./LiveQuantMetricsBar";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-export default function LiveMlDiagnosticsPanel({ mlSummary }: { mlSummary: any }) {
+export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { mlSummary: any; quantMetrics?: any }) {
   const bandit = mlSummary?.bandit;
   const ensemble = mlSummary?.ensemble;
   const drift = mlSummary?.drift;
@@ -46,6 +47,8 @@ export default function LiveMlDiagnosticsPanel({ mlSummary }: { mlSummary: any }
           </div>
         )}
       </div>
+
+      <LiveQuantMetricsBar quantMetrics={quantMetrics} metaParams={mlSummary?.metaParams} />
 
       {mlSummary?.promotionReason && (
         <p className="mb-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-300">

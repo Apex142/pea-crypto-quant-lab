@@ -10,19 +10,26 @@ import { EvaluatedExperienceRow } from "./experience-repo";
 const BANDIT_HALF_LIFE_HOURS = 48;
 const DOWNSIDE_RISK_AVERSION = 0.25; // Quadratic Sortino penalty on negative net returns
 
-function classifyArm(row: EvaluatedExperienceRow, feat: Partial<MlFeatureVector>): BanditArmId {
+function classifyArm(row: EvaluatedExperienceRow, feat: Partial<MlFeatureVector>): { arm: BanditArmId; shadowScale: number } {
   const act = row.decision_action;
-  if (act === "SHORT") return "BREAKDOWN_SHORT";
+  const shadowBlocked = (feat as { _shadowBlockedSide?: string })._shadowBlockedSide;
+  if (act === "SHADOW_BLOCKED_SHORT" || shadowBlocked === "SHORT") return { arm: "BREAKDOWN_SHORT", shadowScale: 0.5 };
+  if (act === "SHADOW_BLOCKED_LONG" || shadowBlocked === "LONG") return { arm: "MEAN_REVERT_LONG", shadowScale: 0.5 };
+  if (act === "SHORT") return { arm: "BREAKDOWN_SHORT", shadowScale: 1.0 };
   if (act === "BUY") {
-    return (feat.breakout4h ?? 0) >= 0.5 || (feat.dispersionPct ?? 0) >= 2.2
-      ? "MOMENTUM_LONG"
-      : "MEAN_REVERT_LONG";
+    return {
+      arm:
+        (feat.breakout4h ?? 0) >= 0.5 || (feat.dispersionPct ?? 0) >= 2.2
+          ? "MOMENTUM_LONG"
+          : "MEAN_REVERT_LONG",
+      shadowScale: 1.0,
+    };
   }
   if (act === "HOLD") {
     const dir = (feat as { _positionDirection?: string })._positionDirection;
-    return dir === "SHORT" ? "BREAKDOWN_SHORT" : "MOMENTUM_LONG";
+    return { arm: dir === "SHORT" ? "BREAKDOWN_SHORT" : "MOMENTUM_LONG", shadowScale: 1.0 };
   }
-  return "DEFENSIVE_CASH";
+  return { arm: "DEFENSIVE_CASH", shadowScale: 1.0 };
 }
 
 /**
@@ -44,7 +51,8 @@ function computeEconomicReward(arm: BanditArmId, realizedRetPct: number): { netR
 
 /**
  * Economic Utility Discounted UCB1 Contextual Bandit over 4 tactical arms.
- * Adapts policy preference & sizing tilt using time-decayed Sortino-penalized net utility (48h half-life).
+ * Adapts policy preference & sizing tilt using time-decayed Sortino-penalized net utility (48h half-life),
+ * incorporating zero-risk shadow counterfactual observations (0.5x weight) so blocked arms recover automatically!
  */
 export function computeRegimeBandit(evalRows: EvaluatedExperienceRow[]): RegimeBanditSummary {
   const allArms: BanditArmId[] = ["MOMENTUM_LONG", "MEAN_REVERT_LONG", "BREAKDOWN_SHORT", "DEFENSIVE_CASH"];
@@ -63,10 +71,10 @@ export function computeRegimeBandit(evalRows: EvaluatedExperienceRow[]): RegimeB
     } catch {
       // ignore malformed JSON
     }
-    const arm = classifyArm(row, feat);
+    const { arm, shadowScale } = classifyArm(row, feat);
     const tsMs = new Date(row.created_at).getTime();
     const ageHours = Math.max(0, (nowMs - (Number.isFinite(tsMs) ? tsMs : nowMs)) / 3_600_000);
-    const w = Math.max(0.05, Math.exp((-Math.LN2 * ageHours) / BANDIT_HALF_LIFE_HOURS));
+    const w = Math.max(0.05, Math.exp((-Math.LN2 * ageHours) / BANDIT_HALF_LIFE_HOURS)) * shadowScale;
     const { netRet, utility } = computeEconomicReward(arm, row.realized_return_pct);
     const isWin = arm === "DEFENSIVE_CASH" ? (Math.abs(row.realized_return_pct) <= DIRECTIONAL_HURDLE_PCT ? 1 : 0) : netRet > 0 ? 1 : 0;
 

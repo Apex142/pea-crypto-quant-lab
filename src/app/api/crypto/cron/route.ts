@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { tryAcquireCloudCycleLease } from "@/lib/crypto/db/pg-pool";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
 import { getAutonomousControlState, setAutonomousControlState } from "@/lib/crypto/ai/autonomous-state";
 import { verifyCronRequest } from "@/lib/security/api-auth";
@@ -54,6 +55,21 @@ export async function GET(req: Request) {
       }
     }
 
+    let fenceToken: number | undefined;
+    if (!force) {
+      const lease = await tryAcquireCloudCycleLease(75, "cron");
+      if (!lease.acquired) {
+        return NextResponse.json({
+          ok: true,
+          skipped: true,
+          reason: "Cycle déjà en cours sur un autre worker cloud (verrou distribué actif).",
+          control,
+          hydration,
+        });
+      }
+      fenceToken = lease.fenceToken;
+    }
+
     const preferredBrain =
       control.brain === "QUANT"
         ? "QUANT"
@@ -69,7 +85,7 @@ export async function GET(req: Request) {
       lastRunAt: nowIso,
       lastSignals: report.signals,
     });
-    const persisted = await persistCryptoDbToCloud(db);
+    const persisted = await persistCryptoDbToCloud(db, fenceToken);
     const nextRunAt = new Date(Date.now() + updatedControl.cadenceMin * 60_000).toISOString();
 
     return NextResponse.json({

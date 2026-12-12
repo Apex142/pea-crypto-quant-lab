@@ -20,21 +20,16 @@ function NovaMascotSvg({ thinking }: { thinking?: boolean }) {
           <stop offset="100%" stopColor="#38bdf8" />
         </linearGradient>
       </defs>
-      {/* Cute Fox/Bot Ears */}
       <polygon points="12,26 18,6 28,20" fill="url(#novaGrad)" />
       <polygon points="52,26 46,6 36,20" fill="url(#novaGrad)" />
       <polygon points="16,22 19,12 24,19" fill="#fdf4ff" opacity="0.7" />
       <polygon points="48,22 45,12 40,19" fill="#fdf4ff" opacity="0.7" />
-      {/* Head */}
       <rect x="10" y="18" width="44" height="36" rx="16" fill="#0f172a" stroke="url(#novaGrad)" strokeWidth="2.8" />
-      {/* Glowing Visor */}
       <rect x="16" y="27" width="32" height="15" rx="7.5" fill="#1e293b" />
-      {/* Expressive Eyes */}
       <circle cx="25" cy="34.5" r={thinking ? "3.2" : "3.6"} fill="#34d399" />
       <circle cx="39" cy="34.5" r={thinking ? "3.2" : "3.6"} fill="#34d399" />
       <circle cx="26.2" cy="33.2" r="1.2" fill="#ffffff" />
       <circle cx="40.2" cy="33.2" r="1.2" fill="#ffffff" />
-      {/* Smile */}
       <path d="M 27 46 Q 32 50 37 46" stroke="#f0abfc" strokeWidth="2.2" fill="none" strokeLinecap="round" />
     </svg>
   );
@@ -178,10 +173,7 @@ export default function MascotChatOverlay({
             <div className="mb-0.5 flex items-center justify-between gap-2">
               <span className="text-[10px] font-bold text-fuchsia-300">Nova IA</span>
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setBubbleVisible(false);
-                }}
+                onClick={(e) => { e.stopPropagation(); setBubbleVisible(false); }}
                 className="text-slate-500 hover:text-slate-300"
                 title="Masquer la bulle"
               >
@@ -191,7 +183,6 @@ export default function MascotChatOverlay({
             <p className="leading-snug">{isThinking ? "J'analyse les 32 cryptos, le carnet d'ordres et les actus…" : latestOneLiner}</p>
           </div>
         )}
-
         <button
           onClick={() => setOpen((o) => !o)}
           className="group relative flex h-16 w-16 items-center justify-center rounded-full border-2 border-fuchsia-500/60 bg-slate-900 shadow-xl shadow-fuchsia-600/25 transition hover:scale-105 hover:border-fuchsia-400"

@@ -9,13 +9,19 @@ import {
 import { clip } from "./features";
 
 const STRESSED_EXIT_COST_FRAC = 0.0025; // 0.25% stressed exit fee + slippage
-const MAX_SINGLE_ASSET_WEIGHT = 0.34; // 34% cap per position
-const MAX_GROSS_PORTFOLIO_EXPOSURE = 0.78; // 78% max gross exposure (22% dry powder buffer)
-const MAX_STOP_RISK_BUDGET_FRAC = 0.028; // 2.8% max equity loss per stopped trade
+const BASE_MAX_SINGLE_WEIGHT = 0.34;
+const CONVEX_APLUS_MAX_SINGLE_WEIGHT = 0.42; // A+ aligned setups compound faster
+const BASE_MAX_GROSS_EXPOSURE = 0.80;
+const CONVEX_APLUS_MAX_GROSS = 0.90;
+const BASE_STOP_RISK_BUDGET = 0.028;
+const CONVEX_APLUS_STOP_RISK_BUDGET = 0.034;
 
 /**
- * Scientific Fractional Kelly + Stop-Distance Risk Budget + Drift/Bandit Portfolio Sizer.
- * Never rounds up past the stop risk cap; if admissible size < $10 minimum notional, returns 0 (stay cash).
+ * Scientific Asymmetric Fractional Kelly + Stop-Distance Risk Budget + Drift/Bandit Portfolio Sizer.
+ * - Normal setups: Quarter-Kelly (0.25x), max 34%/asset, max 80% gross
+ * - A+ Aligned High-Conviction Setups (ML ACTIVE + p >= 0.62 + E[r] >= +0.85% + Drift STABLE):
+ *   upgrades to 0.40-Kelly up to 42%/asset & 90% gross for maximum convex compounding!
+ * Never rounds UP past the stop risk cap; if admissible size < $10, returns 0 (stay cash).
  */
 export function computeScientificKellySizing(params: {
   input: KellySizingInput;
@@ -32,45 +38,58 @@ export function computeScientificKellySizing(params: {
     return { notionalUsd: 0, kellyFraction: 0, sizingMultiplier: 0, riskCapUsd: 0, reason: "Cash insuffisant (< 10 $)." };
   }
 
-  // 1) Stop-distance risk budget cap (inverse-ATR scaling naturally built-in)
+  const pSide = side === "SHORT" ? probs.pShort : probs.pLong;
+  const edge = side === "SHORT" ? probs.edgeShort : probs.edgeLong;
+  const isAPlusConvex =
+    promotionStatus === "ACTIVE" &&
+    drift.status === "STABLE" &&
+    pSide >= 0.62 &&
+    expRet.expectedNetReturnPct >= 0.85 &&
+    bandit.sizingTilt >= 1.0;
+
+  const maxAssetW = isAPlusConvex ? CONVEX_APLUS_MAX_SINGLE_WEIGHT : BASE_MAX_SINGLE_WEIGHT;
+  const maxGross = isAPlusConvex ? CONVEX_APLUS_MAX_GROSS : BASE_MAX_GROSS_EXPOSURE;
+  const stopRiskBudget = isAPlusConvex ? CONVEX_APLUS_STOP_RISK_BUDGET : BASE_STOP_RISK_BUDGET;
+  const kellyScale = isAPlusConvex ? 0.40 : 0.25;
+
+  // 1) Stop-distance risk budget cap (inverse-ATR naturally built-in)
   const effectiveStop = Math.max(0.025, stopDistanceFrac) + STRESSED_EXIT_COST_FRAC;
-  const riskCapUsd = (equityUsd * MAX_STOP_RISK_BUDGET_FRAC) / effectiveStop;
+  const riskCapUsd = (equityUsd * stopRiskBudget) / effectiveStop;
 
   // 2) Gross portfolio exposure remaining budget
-  const remainingGrossUsd = Math.max(0, equityUsd * MAX_GROSS_PORTFOLIO_EXPOSURE - currentGrossExposureUsd);
+  const remainingGrossUsd = Math.max(0, equityUsd * maxGross - currentGrossExposureUsd);
 
-  // 3) Quarter-Kelly sizing from Dual-Head Expected Return + Calibrated Probability Edge
-  const edge = side === "SHORT" ? probs.edgeShort : probs.edgeLong;
+  // 3) Asymmetric Fractional Kelly from Dual-Head E[r] + Calibrated Probability Edge
   const sigmaDec = Math.max(0.015, expRet.residualVolPct / 100);
   const netDec = expRet.expectedNetReturnPct / 100;
   const rawKelly = netDec > 0 ? netDec / (sigmaDec * sigmaDec) : 0;
-  const quarterKelly = clip(0.25 * rawKelly, 0, MAX_SINGLE_ASSET_WEIGHT);
+  const fracKelly = clip(kellyScale * rawKelly, 0, maxAssetW);
 
   let sizingMult = 1.0;
   if (promotionStatus === "ACTIVE") {
-    const probScale = edge <= -0.15 ? 0.55 : edge < 0.05 ? 0.85 : edge >= 0.25 ? 1.25 : edge >= 0.12 ? 1.1 : 1.0;
-    const kellyBoost = expRet.positiveExpectancy ? clip(0.9 + quarterKelly * 0.9, 0.85, 1.2) : 0.8;
-    sizingMult = clip(probScale * kellyBoost * bandit.sizingTilt * drift.riskDampener, 0.5, 1.25);
+    const probScale = edge <= -0.15 ? 0.55 : edge < 0.05 ? 0.85 : edge >= 0.30 ? 1.32 : edge >= 0.15 ? 1.15 : 1.0;
+    const kellyBoost = expRet.positiveExpectancy ? clip(0.92 + fracKelly * 0.95, 0.85, 1.25) : 0.8;
+    sizingMult = clip(probScale * kellyBoost * bandit.sizingTilt * drift.riskDampener, 0.5, isAPlusConvex ? 1.35 : 1.25);
   } else {
     sizingMult = clip(bandit.sizingTilt * drift.riskDampener, 0.75, 1.1);
   }
 
-  const requestedWeight = clip(requestedAllocPct / 100, 0.12, MAX_SINGLE_ASSET_WEIGHT);
-  const targetWeight = clip(requestedWeight * sizingMult, 0.1, MAX_SINGLE_ASSET_WEIGHT);
+  const requestedWeight = clip(requestedAllocPct / 100, 0.12, maxAssetW);
+  const targetWeight = clip(requestedWeight * sizingMult, 0.1, maxAssetW);
   const targetUsd = equityUsd * targetWeight;
 
   // Strict min across all scientific risk caps — NEVER round UP past risk cap!
-  const admissibleUsd = Math.min(targetUsd, riskCapUsd, remainingGrossUsd, cashUsd * 0.95);
+  const admissibleUsd = Math.min(targetUsd, riskCapUsd, remainingGrossUsd, cashUsd * 0.96);
   const notionalUsd = admissibleUsd >= 10 ? Math.floor(admissibleUsd * 100) / 100 : 0;
 
   return {
     notionalUsd,
-    kellyFraction: Number(quarterKelly.toFixed(4)),
+    kellyFraction: Number(fracKelly.toFixed(4)),
     sizingMultiplier: Number(sizingMult.toFixed(3)),
     riskCapUsd: Number(riskCapUsd.toFixed(2)),
     reason:
       notionalUsd >= 10
-        ? `Kelly¼=${(quarterKelly * 100).toFixed(1)}%, mult=${sizingMult.toFixed(2)}×, capStop=${riskCapUsd.toFixed(1)}$ (drift ${drift.status}).`
+        ? `${isAPlusConvex ? "A+ Kelly0.4" : "Kelly¼"}=${(fracKelly * 100).toFixed(1)}%, mult=${sizingMult.toFixed(2)}×, capStop=${riskCapUsd.toFixed(1)}$ (drift ${drift.status}).`
         : `Taille admissible (${admissibleUsd.toFixed(2)} $) < 10 $ minimum — reste en cash.`,
   };
 }

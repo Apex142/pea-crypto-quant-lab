@@ -54,23 +54,23 @@ export function applyMechanicalProfitLocks(params: {
     };
 
     if (!isShort) {
-      if (rMultiple >= 3.0) {
-        const trail = Math.max(entry + 2.0 * unitR, liveP - 1.1 * atrAbs);
-        updateMonotonicStop(trail, `[Runner LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2R / 1.1×ATR) à ${trail.toPrecision(5)} $.`);
+      if (rMultiple >= 3.5) {
+        const trail = Math.max(entry + 2.2 * unitR, liveP - 1.3 * atrAbs);
+        updateMonotonicStop(trail, `[Runner LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2.2R / 1.3×ATR) à ${trail.toPrecision(5)} $.`);
       } else if (rMultiple >= 1.8) {
-        const trail = Math.max(entry + 0.9 * unitR, liveP - 1.5 * atrAbs);
-        updateMonotonicStop(trail, `[Profit-Lock LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.9R / 1.5×ATR) à ${trail.toPrecision(5)} $.`);
+        const trail = Math.max(entry + 0.85 * unitR, liveP - 1.8 * atrAbs);
+        updateMonotonicStop(trail, `[Profit-Lock LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.85R / 1.8×ATR) à ${trail.toPrecision(5)} $.`);
       } else if (rMultiple >= 1.0) {
         const be = entry * 1.004; // covers round-trip fees + slippage
         updateMonotonicStop(be, `[Breakeven+Frais LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} sécurisé au breakeven (${be.toPrecision(5)} $).`);
       }
     } else {
-      if (rMultiple >= 3.0) {
-        const trail = Math.min(entry - 2.0 * unitR, liveP + 1.1 * atrAbs);
-        updateMonotonicStop(trail, `[Runner SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2R / 1.1×ATR) à ${trail.toPrecision(5)} $.`);
+      if (rMultiple >= 3.5) {
+        const trail = Math.min(entry - 2.2 * unitR, liveP + 1.3 * atrAbs);
+        updateMonotonicStop(trail, `[Runner SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2.2R / 1.3×ATR) à ${trail.toPrecision(5)} $.`);
       } else if (rMultiple >= 1.8) {
-        const trail = Math.min(entry - 0.9 * unitR, liveP + 1.5 * atrAbs);
-        updateMonotonicStop(trail, `[Profit-Lock SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.9R / 1.5×ATR) à ${trail.toPrecision(5)} $.`);
+        const trail = Math.min(entry - 0.85 * unitR, liveP + 1.8 * atrAbs);
+        updateMonotonicStop(trail, `[Profit-Lock SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.85R / 1.8×ATR) à ${trail.toPrecision(5)} $.`);
       } else if (rMultiple >= 1.0) {
         const be = entry * 0.996; // covers round-trip fees + slippage
         updateMonotonicStop(be, `[Breakeven+Frais SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} sécurisé au breakeven (${be.toPrecision(5)} $).`);

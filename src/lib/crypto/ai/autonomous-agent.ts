@@ -1,5 +1,7 @@
 import Database from "better-sqlite3";
 import { evaluateMaturedMlExperiences, trainOnlineMlModel } from "../quant/online-ml";
+import { rankAlphaCandidates } from "../quant/alpha-ranker";
+import { runConvexityAccelerator } from "../quant/convexity-accelerator";
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
 import {
   compute30DayOperationalTracker,
@@ -62,16 +64,48 @@ export async function runAutonomousAiTradingCycle(
   const actionsExecuted = [...mechLock.actionsExecuted];
   let ordersExecuted = mechLock.ordersExecuted;
 
-  // Dual-speed online learning: evaluate matured 60m labels & re-train Softmax-Ridge + UCB1 Bandit
+  // Dual-speed online learning: evaluate matured 60m labels & re-train Self-Tuning Dual-Head ML + Bandit
   const newlyEval = evaluateMaturedMlExperiences(db, 60);
   const mlModel = trainOnlineMlModel(db);
   if (newlyEval > 0) {
     emit(
       "ml_train",
-      `Online ML + Bandit ré-entraînés : ${newlyEval} obs évaluées (${mlModel.promotionStatus}, bras ${mlModel.bandit?.recommendedArm ?? "AUTO"}).`,
+      `Online ML v5 + Bandit ré-entraînés : ${newlyEval} obs évaluées (${mlModel.promotionStatus}, bras ${mlModel.bandit?.recommendedArm ?? "AUTO"}).`,
       63
     );
   }
+
+  const fngRow = db
+    .prepare("SELECT value FROM crypto_macro_snapshots WHERE series_id = 'CRYPTO_FEAR_GREED' ORDER BY observed_at DESC LIMIT 1")
+    .get() as { value: number } | undefined;
+  const currentFearGreed = fngRow?.value ?? 50;
+  const getFeatures = createCanonicalMlFeatureResolver({
+    db,
+    orderBooks,
+    dispersionPct: mechScan.dispersionPct,
+    btcChange24hPct: mechScan.btcChange24hPct,
+    currentFearGreed,
+  });
+
+  // Cross-Sectional Alpha Ranking + Convexity Accelerator (winner pyramiding & dead-money rotation)
+  const rankedSignals = rankAlphaCandidates({
+    signals: mechScan.signals,
+    btcChange24hPct: mechScan.btcChange24hPct,
+    mlModel,
+    getFeatures,
+  }).map((r) => r.signal);
+
+  const convexRes = runConvexityAccelerator({
+    db,
+    regime: mechScan.regime,
+    btcChange24hPct: mechScan.btcChange24hPct,
+    rankedSignals,
+    sigBySym,
+    mlModel,
+    getFeatures,
+  });
+  ordersExecuted += convexRes.ordersExecuted;
+  actionsExecuted.push(...convexRes.actionsExecuted);
 
   const projForAi = getPaperPortfolioProjection(db);
   const { prompt, sha256, stats } = buildOptimizedAiDossier({
@@ -80,7 +114,7 @@ export async function runAutonomousAiTradingCycle(
     regime: mechScan.regime,
     dispersionPct: mechScan.dispersionPct,
     btcChange24hPct: mechScan.btcChange24hPct,
-    signals: mechScan.signals,
+    signals: rankedSignals,
     orderBooks,
     sectorPerf24h,
     mlModel,
@@ -88,7 +122,7 @@ export async function runAutonomousAiTradingCycle(
 
   emit(
     "dossier_ready",
-    `Dossier IA prêt (${stats.candidatesAnalyzed} cryptos, ${stats.orderbooksFetched} carnets, ${stats.newsCount} actus, Bandit ${mlModel.bandit?.recommendedArm ?? "—"})...`,
+    `Dossier IA prêt (${stats.candidatesAnalyzed} cryptos classées Alpha, ${stats.orderbooksFetched} carnets, Bandit ${mlModel.bandit?.recommendedArm ?? "—"})...`,
     66
   );
 
@@ -100,25 +134,13 @@ export async function runAutonomousAiTradingCycle(
     regime: mechScan.regime,
     dispersionPct: mechScan.dispersionPct,
     btcChange24hPct: mechScan.btcChange24hPct,
-    signals: mechScan.signals,
+    signals: rankedSignals,
     mlModel,
     codexModel: cfgModel?.value,
     emit,
   });
 
-  emit("execute", `Validation Garde-Fous Quant & exécution (${brainUsed})...`, 92);
-  const fngRow = db
-    .prepare("SELECT value FROM crypto_macro_snapshots WHERE series_id = 'CRYPTO_FEAR_GREED' ORDER BY observed_at DESC LIMIT 1")
-    .get() as { value: number } | undefined;
-  const currentFearGreed = fngRow?.value ?? 50;
-
-  const getFeatures = createCanonicalMlFeatureResolver({
-    db,
-    orderBooks,
-    dispersionPct: mechScan.dispersionPct,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    currentFearGreed,
-  });
+  emit("execute", `Validation Garde-Fous Quant, Diversification & Kelly (${brainUsed})...`, 92);
 
   const execRes = executeValidatedDecisions({
     db,
@@ -138,13 +160,7 @@ export async function runAutonomousAiTradingCycle(
   }
 
   recordCycleMlExperiences({
-    db,
-    topCandidates: top6,
-    aiOut,
-    postProj: getPaperPortfolioProjection(db),
-    brainUsed,
-    mlModel,
-    getFeatures,
+    db, topCandidates: top6, aiOut, postProj: getPaperPortfolioProjection(db), brainUsed, mlModel, getFeatures,
   });
 
   const finalProj = getPaperPortfolioProjection(db, { persistHwm: true });
@@ -153,39 +169,19 @@ export async function runAutonomousAiTradingCycle(
   const profitPct = finalProj.initialVirtualEquityUsd > 0 ? Number(((profitUsd / finalProj.initialVirtualEquityUsd) * 100).toFixed(2)) : 0;
 
   const cycleId = insertAiAgentCycle(db, {
-    now,
-    brainUsed,
-    aiOut,
-    dispersionPct: mechScan.dispersionPct,
-    sha256,
-    actionsExecuted,
-    ordersExecuted,
-    equityBefore,
-    equityAfter: finalProj.totalEquityUsd,
-    profitUsd,
-    profitPct,
+    now, brainUsed, aiOut, dispersionPct: mechScan.dispersionPct, sha256,
+    actionsExecuted, ordersExecuted, equityBefore, equityAfter: finalProj.totalEquityUsd, profitUsd, profitPct,
   });
 
   emit("done", `Cycle #${cycleId} terminé (${brainUsed}) — ${ordersExecuted} ordre(s), capital ${finalProj.totalEquityUsd.toFixed(2)} $.`, 100);
 
   return {
-    cycleId,
-    runAt: now,
-    brainUsed,
-    regime: aiOut.regime_assessment,
-    dispersionPct: mechScan.dispersionPct,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    mascotOneLiner: aiOut.mascot_one_liner,
-    marketThesis: aiOut.market_thesis,
-    sectorRotationView: aiOut.sector_rotation_view,
-    selfCritique: aiOut.self_critique,
-    decisions: aiOut.decisions,
-    actionsExecuted,
-    ordersExecuted,
-    signals: mechScan.signals,
-    portfolio: finalProj,
-    tracker30d: compute30DayOperationalTracker(db, finalProj),
-    contextSha256: sha256,
-    contextStats: stats,
+    cycleId, runAt: now, brainUsed, regime: aiOut.regime_assessment,
+    dispersionPct: mechScan.dispersionPct, btcChange24hPct: mechScan.btcChange24hPct,
+    mascotOneLiner: aiOut.mascot_one_liner, marketThesis: aiOut.market_thesis,
+    sectorRotationView: aiOut.sector_rotation_view, selfCritique: aiOut.self_critique,
+    decisions: aiOut.decisions, actionsExecuted, ordersExecuted,
+    signals: rankedSignals, portfolio: finalProj,
+    tracker30d: compute30DayOperationalTracker(db, finalProj), contextSha256: sha256, contextStats: stats,
   };
 }

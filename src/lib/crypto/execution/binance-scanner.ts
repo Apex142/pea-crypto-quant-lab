@@ -1,0 +1,199 @@
+import Database from "better-sqlite3";
+import { withCryptoTransaction } from "../db/client";
+
+export interface LiveTickerQuote {
+  assetKey: string;
+  symbol: string;
+  binanceSymbol: string;
+  priceUsd: number;
+  change24hPct: number;
+  high24h: number;
+  low24h: number;
+  quoteVolume24hUsd: number;
+  range24hPct: number;
+}
+
+export interface IntradayBreakoutSignal {
+  assetKey: string;
+  symbol: string;
+  binanceSymbol: string;
+  priceUsd: number;
+  change24hPct: number;
+  quoteVolume24hUsd: number;
+  rvol1h: number;
+  rsi15m: number;
+  aboveVwap15m: boolean;
+  atr4hPct: number;
+  aboveEma50_4h: boolean;
+  breakout4h: boolean;
+  breakdown4h: boolean;
+  chandelierStop4h: number;
+  chandelierShortStop4h: number;
+  explosiveScore: number;
+  shortScore: number;
+  takerBuyPressure?: number;
+  action: "BUY_BREAKOUT" | "SHORT_BREAKDOWN" | "HOLD_STRONG" | "WATCH" | "AVOID";
+  reason: string;
+}
+
+/**
+ * Fetches live 24h prices & volumes for ALL watchlist Binance pairs in ONE single fast API call.
+ */
+export async function refreshLiveBinanceQuotes(db: Database.Database): Promise<LiveTickerQuote[]> {
+  const rows = db
+    .prepare(
+      `SELECT a.asset_key, a.symbol, a.binance_symbol
+       FROM crypto_watchlist w JOIN crypto_assets a ON a.asset_key = w.asset_key
+       WHERE a.binance_symbol IS NOT NULL`
+    )
+    .all() as Array<{ asset_key: string; symbol: string; binance_symbol: string }>;
+
+  if (!rows.length) return [];
+  const byBinance = new Map(rows.map((r) => [r.binance_symbol, r]));
+  const symbolsParam = encodeURIComponent(JSON.stringify(rows.map((r) => r.binance_symbol)));
+  const res = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${symbolsParam}`, {
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`Binance Live Ticker HTTP ${res.status}`);
+
+  const tickers = (await res.json()) as Array<{
+    symbol: string; lastPrice: string; priceChangePercent: string; highPrice: string; lowPrice: string; quoteVolume: string;
+  }>;
+  const now = new Date().toISOString();
+  const quotes: LiveTickerQuote[] = [];
+
+  withCryptoTransaction(db, () => {
+    const upd = db.prepare(
+      `UPDATE crypto_assets SET last_price_usd = ?, price_change_24h_pct = ?, volume_24h_usd = ?, updated_at = ? WHERE asset_key = ?`
+    );
+    for (const t of tickers) {
+      const meta = byBinance.get(t.symbol);
+      if (!meta) continue;
+      const price = Number(t.lastPrice);
+      const chg = Number(t.priceChangePercent);
+      const hi = Number(t.highPrice);
+      const lo = Number(t.lowPrice);
+      const qVol = Number(t.quoteVolume);
+      if (!Number.isFinite(price) || price <= 0) continue;
+      upd.run(price, chg, qVol, now, meta.asset_key);
+      quotes.push({
+        assetKey: meta.asset_key, symbol: meta.symbol, binanceSymbol: t.symbol,
+        priceUsd: price, change24hPct: chg, high24h: hi, low24h: lo, quoteVolume24hUsd: qVol,
+        range24hPct: lo > 0 ? ((hi - lo) / lo) * 100 : 0,
+      });
+    }
+  });
+  return quotes;
+}
+
+/**
+ * Multi-timeframe Binance scanner (15m VWAP/RSI, 1h RVOL + Taker Buy Flow, 4h EMA50/Donchian/ATR Chandelier).
+ */
+export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<IntradayBreakoutSignal> {
+  const safeFetch = (url: string) => fetch(url, { signal: AbortSignal.timeout(12000) }).catch(() => null);
+  const [res4h, res1h, res15m] = await Promise.all([
+    safeFetch(`https://data-api.binance.vision/api/v3/klines?symbol=${q.binanceSymbol}&interval=4h&limit=80`),
+    safeFetch(`https://data-api.binance.vision/api/v3/klines?symbol=${q.binanceSymbol}&interval=1h&limit=30`),
+    safeFetch(`https://data-api.binance.vision/api/v3/klines?symbol=${q.binanceSymbol}&interval=15m&limit=40`),
+  ]);
+
+  if (!res4h?.ok || !res1h?.ok) {
+    return {
+      assetKey: q.assetKey, symbol: q.symbol, binanceSymbol: q.binanceSymbol, priceUsd: q.priceUsd,
+      change24hPct: q.change24hPct, quoteVolume24hUsd: q.quoteVolume24hUsd, rvol1h: 1, rsi15m: 50,
+      aboveVwap15m: q.change24hPct >= 0, atr4hPct: Math.max(2, q.range24hPct * 0.5),
+      aboveEma50_4h: q.change24hPct > 0, breakout4h: false, breakdown4h: false,
+      chandelierStop4h: Number((q.priceUsd * 0.92).toPrecision(6)),
+      chandelierShortStop4h: Number((q.priceUsd * 1.08).toPrecision(6)),
+      explosiveScore: 30, shortScore: 30, takerBuyPressure: 0, action: "WATCH",
+      reason: "Données intraday partielles (timeout réseau) — surveillance uniquement.",
+    };
+  }
+
+  const k4 = (await res4h.json().catch(() => [])) as Array<Array<string | number>>;
+  const k1 = (await res1h.json().catch(() => [])) as Array<Array<string | number>>;
+  const k15 = res15m?.ok ? ((await res15m.json().catch(() => [])) as Array<Array<string | number>>) : [];
+  const closes4 = k4.map((c) => Number(c[4]));
+  const highs4 = k4.map((c) => Number(c[2]));
+  const lows4 = k4.map((c) => Number(c[3]));
+
+  let rsi15m = 50;
+  let aboveVwap15m = q.change24hPct >= 0;
+  if (k15.length >= 20) {
+    const c15 = k15.map((c) => Number(c[4]));
+    let gains = 0; let losses = 0;
+    for (let i = c15.length - 14; i < c15.length; i++) {
+      const diff = c15[i] - c15[i - 1];
+      if (diff > 0) gains += diff; else losses -= diff;
+    }
+    rsi15m = Number((100 - 100 / (1 + (losses > 1e-12 ? gains / losses : 100))).toFixed(1));
+    let pv = 0; let vv = 0;
+    for (const bar of k15.slice(-24)) {
+      const tp = (Number(bar[2]) + Number(bar[3]) + Number(bar[4])) / 3;
+      const v = Number(bar[5]);
+      pv += tp * v; vv += v;
+    }
+    aboveVwap15m = q.priceUsd >= (vv > 0 ? pv / vv : q.priceUsd);
+  }
+
+  let ema50 = closes4[0] ?? q.priceUsd;
+  const k50 = 2 / 51;
+  for (let i = 1; i < closes4.length; i++) ema50 = closes4[i] * k50 + ema50 * (1 - k50);
+
+  let atr = 0;
+  const atrStart = Math.max(1, closes4.length - 14);
+  for (let i = atrStart; i < closes4.length; i++) {
+    atr += Math.max(highs4[i] - lows4[i], Math.abs(highs4[i] - closes4[i - 1]), Math.abs(lows4[i] - closes4[i - 1]));
+  }
+  atr /= Math.max(1, closes4.length - atrStart);
+  const atr4hPct = q.priceUsd > 0 ? (atr / q.priceUsd) * 100 : 3;
+
+  const donchianHigh20 = highs4.slice(-21, -1).length ? Math.max(...highs4.slice(-21, -1)) : q.high24h;
+  const donchianLow20 = lows4.slice(-21, -1).length ? Math.min(...lows4.slice(-21, -1)) : q.low24h;
+  const chandelierStop4h = Math.max(q.priceUsd * 0.78, Math.min(q.priceUsd * 0.96, Math.max(...highs4.slice(-22)) - 2.6 * atr));
+  const chandelierShortStop4h = Math.min(q.priceUsd * 1.22, Math.max(q.priceUsd * 1.04, Math.min(...lows4.slice(-22)) + 2.6 * atr));
+
+  const vols1 = k1.map((c) => Number(c[5]));
+  const lastVol1 = vols1[vols1.length - 2] ?? vols1[vols1.length - 1] ?? 0;
+  const avgVol20 = vols1.slice(-22, -2).reduce((a, b) => a + b, 0) / Math.max(1, vols1.slice(-22, -2).length);
+  const rvol1h = avgVol20 > 0 ? lastVol1 / avgVol20 : 1;
+  const recent1h = k1.slice(-3);
+  const qVolSum = recent1h.reduce((s, c) => s + Number(c[7] ?? 0), 0);
+  const takerBuyQVolSum = recent1h.reduce((s, c) => s + Number(c[10] ?? 0), 0);
+  const takerBuyPressure = qVolSum > 0 ? Number(Math.max(-1, Math.min(1, (2 * takerBuyQVolSum) / qVolSum - 1)).toFixed(3)) : 0;
+
+  const aboveEma50_4h = q.priceUsd > ema50;
+  const breakout4h = q.priceUsd >= donchianHigh20 * 0.995;
+  const breakdown4h = q.priceUsd <= donchianLow20 * 1.005;
+  const score = Math.min(100, Math.max(0, Math.round(
+    (aboveEma50_4h ? 22 : 0) + (aboveVwap15m ? 14 : 0) + (breakout4h ? 24 : 0) +
+    Math.min(18, Math.max(0, (rvol1h - 0.8) * 14)) + Math.min(14, Math.max(0, q.change24hPct * 1.6)) + (rsi15m >= 52 && rsi15m <= 74 ? 8 : 0)
+  )));
+  const shortScore = Math.min(100, Math.max(0, Math.round(
+    (!aboveEma50_4h ? 24 : 0) + (!aboveVwap15m ? 16 : 0) + (breakdown4h ? 22 : 0) +
+    Math.min(16, Math.max(0, (rvol1h - 0.8) * 14)) + Math.min(14, Math.max(0, -q.change24hPct * 2.0)) + (rsi15m <= 46 && rsi15m >= 24 ? 8 : 0)
+  )));
+
+  let action: IntradayBreakoutSignal["action"] = "WATCH";
+  let reason = "En attente d'un signal propre 15m/1h/4h.";
+  if (q.quoteVolume24hUsd < 5_000_000) {
+    action = "AVOID"; reason = "Liquidité 24h < 5 M$ (risque de slippage excessif).";
+  } else if (aboveEma50_4h && aboveVwap15m && (breakout4h || score >= 62) && rvol1h >= 1.15 && q.change24hPct < 28) {
+    action = "BUY_BREAKOUT"; reason = `LONG 15m/4h : au-dessus EMA50 & VWAP 15m, RVOL ${rvol1h.toFixed(2)}×, RSI15m ${rsi15m} (stop ${chandelierStop4h.toPrecision(5)} $).`;
+  } else if (!aboveEma50_4h && !aboveVwap15m && (breakdown4h || shortScore >= 58) && q.change24hPct <= -2.2) {
+    action = "SHORT_BREAKDOWN"; reason = `SHORT 15m/4h : sous EMA50 & VWAP 15m (${q.change24hPct.toFixed(1)} %/24h, RSI15m ${rsi15m}), stop short à ${chandelierShortStop4h.toPrecision(5)} $.`;
+  } else if (aboveEma50_4h && q.change24hPct >= 2.5) {
+    action = "HOLD_STRONG"; reason = `Tendance 4h haussière (+${q.change24hPct.toFixed(1)} % / 24h), stop suiveur à ${chandelierStop4h.toPrecision(5)} $.`;
+  } else if (!aboveEma50_4h) {
+    action = "AVOID"; reason = "Structure baissière sous EMA50 4h (surveillance Short si cassure VWAP 15m).";
+  }
+
+  return {
+    assetKey: q.assetKey, symbol: q.symbol, binanceSymbol: q.binanceSymbol, priceUsd: q.priceUsd,
+    change24hPct: Number(q.change24hPct.toFixed(2)), quoteVolume24hUsd: q.quoteVolume24hUsd,
+    rvol1h: Number(rvol1h.toFixed(2)), rsi15m, aboveVwap15m, atr4hPct: Number(atr4hPct.toFixed(2)),
+    aboveEma50_4h, breakout4h, breakdown4h, chandelierStop4h: Number(chandelierStop4h.toPrecision(6)),
+    chandelierShortStop4h: Number(chandelierShortStop4h.toPrecision(6)), explosiveScore: score,
+    shortScore, takerBuyPressure, action, reason,
+  };
+}

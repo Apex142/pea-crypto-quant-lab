@@ -158,7 +158,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
       />
 
       <LivePositionsAndSignals livePositions={livePositions} signals={sched.signals} onOpenAsset={onOpenAsset} />
-      <LiveAiJournalAndMl aiCycles={sched.aiCycles} mlSummary={sched.mlSummary} />
+      <LiveAiJournalAndMl aiCycles={sched.aiCycles} mlSummary={sched.mlSummary} quantMetrics={sched.quantMetrics} />
 
       <MascotChatOverlay
         isThinking={sched.progress.active}

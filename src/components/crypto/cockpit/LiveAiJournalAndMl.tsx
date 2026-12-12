@@ -9,9 +9,10 @@ import LiveMlDiagnosticsPanel from "./LiveMlDiagnosticsPanel";
 interface LiveAiJournalAndMlProps {
   aiCycles: any[];
   mlSummary: any;
+  quantMetrics?: any;
 }
 
-export default function LiveAiJournalAndMl({ aiCycles, mlSummary }: LiveAiJournalAndMlProps) {
+export default function LiveAiJournalAndMl({ aiCycles, mlSummary, quantMetrics }: LiveAiJournalAndMlProps) {
   const latest = aiCycles[0];
 
   return (
@@ -88,7 +89,7 @@ export default function LiveAiJournalAndMl({ aiCycles, mlSummary }: LiveAiJourna
         )}
       </section>
 
-      <LiveMlDiagnosticsPanel mlSummary={mlSummary} />
+      <LiveMlDiagnosticsPanel mlSummary={mlSummary} quantMetrics={quantMetrics} />
     </div>
   );
 }

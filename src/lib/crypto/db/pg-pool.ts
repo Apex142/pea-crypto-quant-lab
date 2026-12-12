@@ -1,0 +1,162 @@
+import { Pool } from "pg";
+import Database from "better-sqlite3";
+
+let cachedPool: Pool | null = null;
+
+/**
+ * Resolves Postgres connection string for Vercel Neon / Supabase integrations:
+ * Checks standard keys first (POSTGRES_URL, DATABASE_URL, POSTGRES_PRISMA_URL, SUPABASE_DB_URL),
+ * then any custom-prefixed *_POSTGRES_URL or *_DATABASE_URL.
+ */
+export function resolvePostgresEnv(): { url: string; envKey: string } | null {
+  const priorityKeys = [
+    "POSTGRES_URL",
+    "DATABASE_URL",
+    "POSTGRES_PRISMA_URL",
+    "POSTGRES_URL_NON_POOLING",
+    "SUPABASE_DB_URL",
+  ];
+  for (const key of priorityKeys) {
+    const val = process.env[key]?.trim();
+    if (val && val.startsWith("postgres")) return { url: val, envKey: key };
+  }
+  for (const [key, rawVal] of Object.entries(process.env)) {
+    if (!rawVal) continue;
+    const val = rawVal.trim();
+    if (val.startsWith("postgres") && /(POSTGRES_URL|DATABASE_URL|SUPABASE_DB_URL)$/i.test(key)) {
+      return { url: val, envKey: key };
+    }
+  }
+  return null;
+}
+
+export function getPostgresUrl(): string | null {
+  return resolvePostgresEnv()?.url ?? null;
+}
+
+export function isCloudPostgresConfigured(): boolean {
+  return Boolean(resolvePostgresEnv());
+}
+
+export function getPgPool(): Pool | null {
+  const env = resolvePostgresEnv();
+  if (!env) return null;
+  if (!cachedPool) {
+    const isLocal = env.url.includes("localhost") || env.url.includes("127.0.0.1");
+    const allowSelfSigned = process.env.PG_SSL_ALLOW_SELF_SIGNED === "1";
+    cachedPool = new Pool({
+      connectionString: env.url,
+      ssl: isLocal ? false : { rejectUnauthorized: !allowSelfSigned },
+      max: 3,
+      idleTimeoutMillis: 15_000,
+      connectionTimeoutMillis: 10_000,
+    });
+  }
+  return cachedPool;
+}
+
+const PG_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS crypto_sim_snapshots (
+  id TEXT PRIMARY KEY,
+  sqlite_gzip BYTEA NOT NULL,
+  equity_usd DOUBLE PRECISION NOT NULL,
+  profit_usd DOUBLE PRECISION NOT NULL,
+  open_positions INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS crypto_cloud_cycles (
+  id BIGSERIAL PRIMARY KEY,
+  local_cycle_id BIGINT,
+  run_at TIMESTAMPTZ NOT NULL,
+  brain_used TEXT NOT NULL,
+  regime TEXT NOT NULL,
+  orders_executed INTEGER NOT NULL DEFAULT 0,
+  equity_after_usd DOUBLE PRECISION NOT NULL,
+  profit_usd DOUBLE PRECISION NOT NULL,
+  profit_pct DOUBLE PRECISION NOT NULL,
+  mascot_line TEXT NOT NULL DEFAULT '',
+  market_thesis TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS crypto_cloud_orders (
+  id BIGSERIAL PRIMARY KEY,
+  client_request_id TEXT UNIQUE NOT NULL,
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL,
+  notional_usd DOUBLE PRECISION NOT NULL,
+  executed_price_usd DOUBLE PRECISION,
+  fee_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+  regime TEXT,
+  rationale TEXT,
+  executed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS crypto_cycle_lease (
+  id TEXT PRIMARY KEY,
+  locked_until TIMESTAMPTZ NOT NULL,
+  owner TEXT NOT NULL DEFAULT '',
+  fence_token BIGINT NOT NULL DEFAULT 0
+);
+ALTER TABLE crypto_cycle_lease ADD COLUMN IF NOT EXISTS fence_token BIGINT NOT NULL DEFAULT 0;
+`;
+
+export async function ensurePgTables(pool: Pool): Promise<void> {
+  await pool.query(PG_SCHEMA_SQL);
+}
+
+/**
+ * Atomic distributed cycle lease with monotonic fencing token in Postgres.
+ * Prevents both simultaneous duplicate cycles AND stale stalled-worker overwrites!
+ */
+export async function tryAcquireCloudCycleLease(
+  leaseSeconds = 75,
+  owner = "worker"
+): Promise<{ acquired: boolean; lockedUntil?: string; fenceToken?: number }> {
+  const pool = getPgPool();
+  if (!pool) return { acquired: true };
+  try {
+    await ensurePgTables(pool);
+    const res = await pool.query<{ locked_until: Date | string; fence_token: string | number }>(
+      `INSERT INTO crypto_cycle_lease (id, locked_until, owner, fence_token)
+       VALUES ('primary', NOW() + ($1 || ' seconds')::INTERVAL, $2, 1)
+       ON CONFLICT (id) DO UPDATE
+       SET locked_until = NOW() + ($1 || ' seconds')::INTERVAL,
+           owner = $2,
+           fence_token = crypto_cycle_lease.fence_token + 1
+       WHERE crypto_cycle_lease.locked_until < NOW()
+       RETURNING locked_until, fence_token`,
+      [String(Math.max(15, Math.min(300, Math.round(leaseSeconds)))), owner.slice(0, 40)]
+    );
+    if (res.rows.length > 0) {
+      return {
+        acquired: true,
+        lockedUntil: new Date(res.rows[0].locked_until).toISOString(),
+        fenceToken: Number(res.rows[0].fence_token),
+      };
+    }
+    return { acquired: false };
+  } catch {
+    return { acquired: true };
+  }
+}
+
+/**
+ * Bounded retention pruning before snapshotting so gzipped SQLite BYTEA stays fast on Vercel.
+ */
+export function pruneCryptoRetention(db: Database.Database): void {
+  const rules: Array<{ table: string; keep: number }> = [
+    { table: "paper_equity_history", keep: 5000 },
+    { table: "paper_autopilot_logs", keep: 1000 },
+    { table: "crypto_news_items", keep: 1000 },
+    { table: "paper_ml_experiences", keep: 2500 },
+  ];
+  for (const r of rules) {
+    try {
+      db.prepare(`DELETE FROM ${r.table} WHERE id NOT IN (SELECT id FROM ${r.table} ORDER BY id DESC LIMIT ?)`).run(r.keep);
+    } catch {
+      // ignore if table absent
+    }
+  }
+}

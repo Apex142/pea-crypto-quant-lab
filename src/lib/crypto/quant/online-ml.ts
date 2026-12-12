@@ -25,6 +25,7 @@ import { buildTrainingSamples, evaluatePromotionGate } from "./ml/promotion-gate
 import { fitHuberReturnHead, predictExpectedReturnFromHead } from "./ml/return-head";
 import { fitHedgeEnsembleAndDrift } from "./ml/hedge-drift";
 import { computeScientificKellySizing } from "./ml/position-sizer";
+import { autoTuneHyperparams } from "./ml/meta-tuner";
 
 export type {
   BanditArmId,
@@ -45,11 +46,12 @@ export { computeDirectionalClass, vectorizeFeatures } from "./ml/features";
 export { evaluateMaturedMlExperiences, recordMlExperience } from "./ml/experience-repo";
 
 /**
- * Facade (<= 200 lines): Dual-Head Hedge-Ensemble Online ML v4:
- * - Softmax-Ridge Dual-Speed Hedge Ensemble (Slow 14d + Fast 3d) + Page-Hinkley Regime Drift Detector
- * - Huber-Ridge Expected Return Head E[r] net of round-trip costs + Block Standard Error
+ * Facade (<= 200 lines): Dual-Head Self-Tuning Hedge-Ensemble Online ML v5:
+ * - Inner-fold Purged Auto-Hyperparameter Meta-Tuner (L2 + Fast Half-Life)
+ * - Softmax-Ridge Dual-Speed Hedge Ensemble (Slow 14d + Fast tuned) + Page-Hinkley Regime Drift
+ * - Huber-Ridge Expected Return Head E[r] net of costs + Block Standard Error
  * - Timestamp-Grouped Purged Walk-Forward Split + Out-of-Fold Temperature Scaling
- * - Sortino-Penalized Economic Utility Bandit UCB1 + Quarter-Kelly Volatility-Budgeted Sizer
+ * - Sortino-Penalized Economic Utility Bandit (with Shadow Counterfactual Learning) + Quarter-Kelly Sizer
  */
 export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary {
   const { totalRecorded, evalRows } = loadRecentEvaluatedExperiences(db, 600);
@@ -57,12 +59,11 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
   const nowMs = Date.now();
   const samples = buildTrainingSamples(evalRows, nowMs);
   const { oosMetrics, promotionStatus, promotionReason } = evaluatePromotionGate(samples, nowMs);
+  const metaParams = autoTuneHyperparams(samples, promotionStatus, nowMs);
 
-  const l2Slow = promotionStatus === "ACTIVE" ? 4.0 : 8.5;
-  const l2Fast = promotionStatus === "ACTIVE" ? 3.0 : 7.0;
   const dual =
     samples.length >= 8
-      ? fitHedgeEnsembleAndDrift(samples, l2Slow, l2Fast, nowMs)
+      ? fitHedgeEnsembleAndDrift(samples, metaParams.l2Slow, metaParams.l2Fast, nowMs, metaParams.fastHalfLifeDays)
       : {
           slow: { W: PRIOR_W, B: PRIOR_B },
           fast: { W: PRIOR_W, B: PRIOR_B },
@@ -153,7 +154,7 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     });
 
   return {
-    modelVersion: "DualHead-Hedge-Kelly-Bandit-v4",
+    modelVersion: "DualHead-MetaTuned-Hedge-Kelly-v5",
     promotionStatus,
     promotionReason,
     trainedSamples: samples.length,
@@ -166,6 +167,7 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     bandit,
     ensemble: dual.summary,
     drift: dual.drift,
+    metaParams,
     featureWeights,
     longWeights,
     shortWeights,

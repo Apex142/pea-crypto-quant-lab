@@ -5,7 +5,8 @@ import {
   hydrateCryptoDbFromCloud,
   persistCryptoDbToCloud,
 } from "@/lib/crypto/db/cloud-sync";
-import { resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
+import { tryAcquireCloudCycleLease } from "@/lib/crypto/db/pg-pool";
+import { getPaperPortfolioProjection, resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
 import {
   AutonomousBrainMode,
@@ -19,6 +20,7 @@ import {
   serializeMlSummary,
 } from "@/lib/crypto/ai/cycle-repo";
 import { trainOnlineMlModel } from "@/lib/crypto/quant/online-ml";
+import { computeLiveQuantMetrics } from "@/lib/crypto/quant/portfolio-optimizer";
 import { isLocalCodexAvailable } from "@/lib/crypto/ai/brains/codex-resolver";
 import { verifyMutationRequest } from "@/lib/security/api-auth";
 
@@ -31,6 +33,7 @@ export async function GET() {
     const db = getCryptoDb();
     const ml = trainOnlineMlModel(db);
     const controlState = getAutonomousControlState(db);
+    const proj = getPaperPortfolioProjection(db);
     const nextRunAt =
       controlState.enabled && controlState.lastRunAt
         ? new Date(new Date(controlState.lastRunAt).getTime() + controlState.cadenceMin * 60_000).toISOString()
@@ -44,6 +47,7 @@ export async function GET() {
       cloudSync: getCloudSyncDiagnostics(),
       cycles: loadRecentAiCycles(db, 15),
       mlSummary: serializeMlSummary(ml),
+      quantMetrics: computeLiveQuantMetrics(db, proj),
     });
   } catch (err) {
     return NextResponse.json(
@@ -122,6 +126,16 @@ export async function POST(req: Request) {
           setAutonomousControlState(db, { enabled: enableAutonomous, brain: preferredBrain, cadenceMin });
         }
 
+        let fenceToken: number | undefined;
+        if (!startFresh100) {
+          const lease = await tryAcquireCloudCycleLease(75, "ui");
+          if (!lease.acquired) {
+            send("error", { error: "Un cycle IA cloud est déjà en cours (verrou distribué actif — réessaie dans quelques secondes)." });
+            return;
+          }
+          fenceToken = lease.fenceToken;
+        }
+
         const report = await runAutonomousAiTradingCycle(db, {
           preferredBrain,
           onProgress: (ev) => send("progress", ev),
@@ -133,7 +147,7 @@ export async function POST(req: Request) {
           lastSignals: report.signals,
         });
 
-        const cloudRes = await persistCryptoDbToCloud(db);
+        const cloudRes = await persistCryptoDbToCloud(db, fenceToken);
         if (cloudRes.synced) {
           send("progress", { step: "cloud_sync", detail: "Cloud Postgres synchronisé avec succès.", pct: 100 });
         } else if (process.env.VERCEL === "1") {
@@ -148,6 +162,7 @@ export async function POST(req: Request) {
           equityHistory: loadEquityHistorySinceReset(db, 120),
           cycles: loadRecentAiCycles(db, 15),
           mlSummary: serializeMlSummary(ml),
+          quantMetrics: computeLiveQuantMetrics(db, report.portfolio),
         });
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur cycle agent autonome" });

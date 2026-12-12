@@ -81,6 +81,8 @@ export interface OnlineMlOosMetrics {
   calibratedTemperature?: number;
   returnMaeOosPct?: number | null;
   returnHitRateOosPct?: number | null;
+  oosIndependentBlocks?: number;
+  brierSkillLcb90?: number | null;
 }
 
 export type BanditArmId = "MOMENTUM_LONG" | "MEAN_REVERT_LONG" | "BREAKDOWN_SHORT" | "DEFENSIVE_CASH";
@@ -113,6 +115,13 @@ export interface OnlineMlModelSummary {
   bandit?: RegimeBanditSummary;
   ensemble?: HedgeEnsembleSummary;
   drift?: DriftMonitorSummary;
+  metaParams?: {
+    l2Slow: number;
+    l2Fast: number;
+    fastHalfLifeDays: number;
+    innerValBrier: number | null;
+    tuned: boolean;
+  };
   featureWeights: Record<string, number>;
   longWeights: Record<string, number>;
   shortWeights: Record<string, number>;

@@ -38,10 +38,11 @@ export function fitHedgeEnsembleAndDrift(
   samples: TrainingSample[],
   l2Slow = 4.5,
   l2Fast = 3.0,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  fastHalfLifeDays = 3
 ): DualExpertEnsemble {
   const slowSamples = reweightSamplesByHalfLife(samples, 14, nowMs);
-  const fastSamples = reweightSamplesByHalfLife(samples, 3, nowMs);
+  const fastSamples = reweightSamplesByHalfLife(samples, fastHalfLifeDays, nowMs);
 
   const slowFit = fitSoftmaxRidge(slowSamples, l2Slow, 65, 0.08);
   const fastFit = fitSoftmaxRidge(fastSamples, l2Fast, 65, 0.08);
@@ -78,7 +79,7 @@ export function fitHedgeEnsembleAndDrift(
   const preTrain = orderedBuckets.slice(0, splitBucket).flat();
   const evalBuckets = orderedBuckets.slice(splitBucket);
   const preSlow = fitSoftmaxRidge(reweightSamplesByHalfLife(preTrain, 14, nowMs), l2Slow, 50, 0.08);
-  const preFast = fitSoftmaxRidge(reweightSamplesByHalfLife(preTrain, 3, nowMs), l2Fast, 50, 0.08);
+  const preFast = fitSoftmaxRidge(reweightSamplesByHalfLife(preTrain, fastHalfLifeDays, nowMs), l2Fast, 50, 0.08);
 
   let wSlow = 0.6;
   let wFast = 0.4;
