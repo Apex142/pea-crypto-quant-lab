@@ -4,6 +4,8 @@ export interface LiveChartTick {
   time: string;
   equity: number;
   profit: number;
+  ts?: number;
+  dateLabel?: string;
 }
 
 export interface LiveBannerAlert {

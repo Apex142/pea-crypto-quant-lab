@@ -67,7 +67,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
       setLiveChartTicks((prev) => {
         const last = prev[prev.length - 1];
         if (last && last.time === t && last.equity === eq) return prev;
-        return [...prev.slice(-119), { time: t, equity: eq, profit: pr }];
+        return [...prev.slice(-119), { time: t, equity: eq, profit: pr, ts: Date.now() }];
       });
     };
     pushPoint(liveTotalEquityUsd, profitUsd);
@@ -92,12 +92,19 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
     onTriggerCycle: () => sched.runCycleRef.current(false),
   });
 
-  const histPoints: LiveChartTick[] = (sched.live?.equityHistory ?? []).map((pt: any) => ({
-    time: fmtLocalTime(pt.recordedAt),
-    equity: pt.totalEquityUsd,
-    profit: pt.profitUsd,
-  }));
-  const chartData = [...histPoints.slice(-40), ...liveChartTicks];
+  const histPoints: LiveChartTick[] = (sched.live?.equityHistory ?? []).map((pt: any) => {
+    const ts = Date.parse(pt.recordedAt);
+    const d = Number.isFinite(ts) ? new Date(ts) : null;
+    const dateLabel = d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${fmtLocalTime(pt.recordedAt)}` : fmtLocalTime(pt.recordedAt);
+    return {
+      time: fmtLocalTime(pt.recordedAt),
+      dateLabel,
+      ts: Number.isFinite(ts) ? ts : undefined,
+      equity: pt.totalEquityUsd,
+      profit: pt.profitUsd,
+    };
+  });
+  const chartData = [...histPoints, ...liveChartTicks];
 
   return (
     <div className="space-y-4">
