@@ -99,7 +99,7 @@ export function executeValidatedDecisions(params: {
     };
 
     const ob = orderBooks.get(sig?.binanceSymbol ?? "");
-    const isCapitulation = side === "LONG" && currentFearGreed <= 15 && (ob?.bidAskImbalance ?? 0) >= 0.25 && dec.conviction_0_100 >= 70;
+    const isCapitulation = side === "LONG" && currentFearGreed <= 15 && (ob?.bidAskImbalance ?? 0) >= 0.25 && dec.conviction_0_100 >= 75 && Boolean(sig?.aboveVwap15m) && liveProj.positions.length === 0;
 
     if (side === "SHORT" && (!sig || sig.aboveEma50_4h)) {
       actionsExecuted.push(`[Garde-Fou Quant] SHORT ${sym} bloqué (au-dessus EMA50 4h ou hors scanner).`);
@@ -163,7 +163,7 @@ export function executeValidatedDecisions(params: {
     });
     if (!hyst.passed) { logBlock(side, feat, hyst.reason!); continue; }
 
-    const maxAlloc = side === "LONG" && isCapitulation && !sig.aboveEma50_4h ? 22 : 34;
+    const maxAlloc = side === "LONG" && isCapitulation && !sig.aboveEma50_4h ? 15 : 34;
     const stopDist = side === "SHORT"
       ? Math.max(0.025, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd)
       : Math.max(0.025, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);

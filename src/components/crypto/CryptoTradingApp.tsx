@@ -541,7 +541,7 @@ export default function CryptoTradingApp() {
             </select>
           ) : (
             <span className="rounded-lg border border-fuchsia-500/30 bg-fuchsia-500/10 px-3 py-1.5 text-xs font-semibold text-fuchsia-200">
-              Univers Multi-Cryptos : {state.watchlist.length} cryptos scannées
+              Univers Multi-Cryptos : 120+ Binance Spot ({state.watchlist.length} cœur)
             </span>
           )}
           <button

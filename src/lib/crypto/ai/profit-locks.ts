@@ -79,16 +79,22 @@ export function applyMechanicalProfitLocks(params: {
     }
 
     const stopBreached = lockedStop > 0 && (isShort ? liveP >= lockedStop : liveP <= lockedStop);
-    if (stopBreached) {
+    const defensiveBearCut =
+      !isShort &&
+      regime === "DEFENSIVE_CASH" &&
+      pos.unrealizedPnlPct <= -2.2 &&
+      Boolean(sig && !sig.aboveEma50_4h && !sig.aboveVwap15m);
+
+    if (stopBreached || defensiveBearCut) {
       const fill = estimateRealisticStopFill({
         side: isShort ? "COVER" : "SELL",
         decisionMidUsd: liveP,
-        stopPriceUsd: lockedStop,
+        stopPriceUsd: stopBreached ? lockedStop : liveP,
         quoteVolume24hUsd: sig?.quoteVolume24hUsd ?? 100_000_000,
       });
       try {
         const res = executePaperOrder(db, {
-          clientRequestId: `AI_MECH_STOP_${pos.symbol}_${Date.now()}`,
+          clientRequestId: `AI_MECH_${stopBreached ? "STOP" : "BEAR"}_${pos.symbol}_${Date.now()}`,
           assetKey: pos.assetKey,
           symbol: pos.symbol,
           side: isShort ? "COVER" : "SELL",
@@ -97,7 +103,9 @@ export function applyMechanicalProfitLocks(params: {
           currentPriceUsd: fill.executablePriceUsd,
           regime,
           riskProfile: "CONVEXITY",
-          rationale: `[Protection R-Unit${fill.gapThroughStopApplied ? " • GAP" : ""}] Stop monotone ${pos.direction} (${lockedStop} $, IS=${fill.implementationShortfallBps} bps).`,
+          rationale: stopBreached
+            ? `[Protection R-Unit${fill.gapThroughStopApplied ? " • GAP" : ""}] Stop monotone ${pos.direction} (${lockedStop} $, IS=${fill.implementationShortfallBps} bps).`
+            : `[Bouclier Bear DEFENSIVE_CASH] Coupe LONG ${pos.symbol} (${pos.unrealizedPnlPct.toFixed(1)} %, sous EMA50 4h & VWAP 15m) pour stopper l'hémorragie.`,
         });
         ordersExecuted++;
         actionsExecuted.push(res.message);
