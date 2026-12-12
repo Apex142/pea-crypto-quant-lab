@@ -152,12 +152,27 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
       setCountdownSec(null);
       return;
     }
+    const nextGridTargetMs = (nowMs: number): number => {
+      if (aiCadenceMin === 15) {
+        const d = new Date(nowMs);
+        const curMin = d.getMinutes();
+        const nextSlot = [1, 16, 31, 46].find((m) => m > curMin);
+        const t = new Date(nowMs);
+        t.setSeconds(0, 0);
+        if (nextSlot !== undefined) t.setMinutes(nextSlot);
+        else t.setHours(t.getHours() + 1, 1, 0, 0);
+        return t.getTime();
+      }
+      const baseMs = lastRunAtIso ? new Date(lastRunAtIso).getTime() : nowMs;
+      return (Number.isFinite(baseMs) ? baseMs : nowMs) + aiCadenceMin * 60_000;
+    };
     const tick = () => {
-      const baseMs = lastRunAtIso ? new Date(lastRunAtIso).getTime() : Date.now();
-      const targetMs = (Number.isFinite(baseMs) ? baseMs : Date.now()) + aiCadenceMin * 60_000;
-      const remSec = Math.ceil((targetMs - Date.now()) / 1000);
+      const nowMs = Date.now();
+      const targetMs = nextGridTargetMs(nowMs);
+      const remSec = Math.ceil((targetMs - nowMs) / 1000);
       setCountdownSec(Math.max(0, remSec));
-      if (remSec <= 0 && !busyRef.current && autoPilotOnRef.current) {
+      // When Cloud H24 is active, let cron-job.org execute on :01/:16/:31/:46 without competing off-grid browser runs
+      if (!cloudConfigured && remSec <= 0 && !busyRef.current && autoPilotOnRef.current) {
         setLastRunAtIso(new Date().toISOString());
         runCycleRef.current(false);
       }
@@ -165,31 +180,13 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [autoPilotOn, aiCadenceMin, lastRunAtIso]);
+  }, [autoPilotOn, aiCadenceMin, lastRunAtIso, cloudConfigured]);
 
   return {
-    live,
-    signals,
-    lastActions,
-    aiCycles,
-    mlSummary,
-    quantMetrics,
-    brainMode,
-    setBrainMode,
-    aiCadenceMin,
-    setAiCadenceMin,
-    autoPilotOn,
-    setAutoPilotOn,
-    cloudConfigured,
-    countdownSec,
-    busy,
-    busyRef,
-    autoPilotOnRef,
-    msg,
-    progress,
-    fetchLive,
-    runAutonomousCycle,
-    runCycleRef,
-    syncControlStateToServer,
+    live, signals, lastActions, aiCycles, mlSummary, quantMetrics,
+    brainMode, setBrainMode, aiCadenceMin, setAiCadenceMin,
+    autoPilotOn, setAutoPilotOn, cloudConfigured, countdownSec,
+    busy, busyRef, autoPilotOnRef, msg, progress,
+    fetchLive, runAutonomousCycle, runCycleRef, syncControlStateToServer,
   };
 }
