@@ -24,16 +24,17 @@ export async function GET(req: NextRequest) {
     const cached = loadCachedSocialMoodSnapshot(db);
     const parsedTs = cached ? Date.parse(cached.observedAt) : NaN;
     const ageMin = Number.isFinite(parsedTs) ? (Date.now() - parsedTs) / 60_000 : 999;
-    const cacheInvalidOrStale = !cached || !Number.isFinite(ageMin) || ageMin < -5 || ageMin > 10;
+    const cacheInvalidOrStale = !cached || !Number.isFinite(ageMin) || ageMin < -5 || ageMin > 20;
     const canForce = wantRefresh && Date.now() - lastForcedRefreshMs >= 20_000;
 
     let snapshot = cached;
     if (canForce || cacheInvalidOrStale) {
       if (wantRefresh) lastForcedRefreshMs = Date.now();
-      const [soc] = await Promise.allSettled([
-        syncSocialMoodAndCrowdPositioning(db),
+      const newsCapped = Promise.race([
         syncCryptoNewsFeeds(db),
+        new Promise((resolve) => setTimeout(resolve, 4_000)),
       ]);
+      const [soc] = await Promise.allSettled([syncSocialMoodAndCrowdPositioning(db), newsCapped]);
       if (soc.status === "fulfilled") snapshot = soc.value;
     }
 

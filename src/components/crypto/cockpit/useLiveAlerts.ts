@@ -41,7 +41,9 @@ export function useLivePositionAlerts(params: {
         text:
           nextZone === "UP"
             ? `🟢 EN GAIN EN DIRECT : +${fmtUsd(profitUsd)} (+${profitPct.toFixed(2)} %) !`
-            : `🔴 EN PERTE EN DIRECT : ${fmtUsd(profitUsd)} (${profitPct.toFixed(2)} %) — surveillance des stops active.`,
+            : `🔴 EN PERTE EN DIRECT : ${fmtUsd(profitUsd)} (${profitPct.toFixed(2)} %) — ${
+                livePositions.length > 0 ? "surveillance des stops active." : "100 % en cash (protection du capital active)."
+              }`,
       });
       if (soundOnRef.current) playAlertTone(nextZone === "UP" ? "gain" : "loss");
     }

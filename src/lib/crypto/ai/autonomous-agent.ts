@@ -121,6 +121,12 @@ export async function runAutonomousAiTradingCycle(
     prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
     btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, emit,
   });
+  const posDirBySym = new Map(projForAi.positions.map((p) => [p.symbol.toUpperCase(), p.direction]));
+  for (const d of aiOut.decisions) {
+    const dir = posDirBySym.get(d.symbol.toUpperCase());
+    if (dir === "LONG" && d.action === "COVER") d.action = "SELL";
+    if (dir === "SHORT" && d.action === "SELL") d.action = "COVER";
+  }
 
   emit("execute", `Validation Garde-Fous Quant, Diversification & Kelly (${brainUsed})...`, 92);
 
