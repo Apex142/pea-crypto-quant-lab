@@ -168,7 +168,7 @@ export default function MascotChatOverlay({
         {!open && bubbleVisible && (
           <div
             onClick={() => setOpen(true)}
-            className="relative max-w-[290px] cursor-pointer rounded-2xl rounded-br-sm border border-fuchsia-500/40 bg-slate-900/95 px-3.5 py-2.5 text-xs text-slate-100 shadow-xl backdrop-blur transition hover:border-fuchsia-400"
+            className="relative max-w-[330px] cursor-pointer rounded-2xl rounded-br-sm border border-fuchsia-500/40 bg-slate-900/95 px-3.5 py-2.5 text-xs text-slate-100 shadow-xl backdrop-blur transition hover:border-fuchsia-400"
           >
             <div className="mb-0.5 flex items-center justify-between gap-2">
               <span className="text-[10px] font-bold text-fuchsia-300">Nova IA</span>
@@ -180,7 +180,7 @@ export default function MascotChatOverlay({
                 <X className="h-3 w-3" />
               </button>
             </div>
-            <p className="leading-snug">{isThinking ? "J'analyse les 32 cryptos, le carnet d'ordres et les actus…" : latestOneLiner}</p>
+            <p className="leading-snug">{isThinking ? "J'analyse 120+ cryptos Binance, les carnets d'ordres et les actus…" : latestOneLiner}</p>
           </div>
         )}
         <button

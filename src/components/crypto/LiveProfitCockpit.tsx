@@ -17,6 +17,7 @@ import LiveEquityChartCard from "./cockpit/LiveEquityChartCard";
 import LivePositionsAndSignals from "./cockpit/LivePositionsAndSignals";
 import LiveAiJournalAndMl from "./cockpit/LiveAiJournalAndMl";
 import { LiveBacktestValidatorCard } from "./cockpit/LiveBacktestValidatorCard";
+import { LiveSocialMoodBar } from "./cockpit/LiveSocialMoodBar";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 interface LiveCockpitProps {
@@ -158,6 +159,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
         tracker={sched.live?.tracker30d}
       />
 
+      <LiveSocialMoodBar />
       <LivePositionsAndSignals livePositions={livePositions} signals={sched.signals} onOpenAsset={onOpenAsset} />
       <LiveAiJournalAndMl aiCycles={sched.aiCycles} mlSummary={sched.mlSummary} quantMetrics={sched.quantMetrics} />
       <LiveBacktestValidatorCard />

@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { withCryptoTransaction } from "../db/client";
 import { computeChopAndEfficiency } from "../quant/regime-chop-filter";
 import { computeMultiSpeedTsmomForecast } from "../quant/tsmom-forecast";
+import { refreshDynamicBinanceUniverse } from "./binance-universe";
 
 export interface LiveTickerQuote {
   assetKey: string;
@@ -44,18 +45,21 @@ export interface IntradayBreakoutSignal {
 }
 
 /**
- * Fetches live 24h prices & volumes for ALL watchlist Binance pairs in ONE single fast API call.
+ * Fetches live 24h prices & volumes for ALL 120-140+ liquid Binance Spot USDT pairs in ONE single API call
+ * (falls back gracefully to the curated watchlist if full-market ticker is unavailable).
  */
 export async function refreshLiveBinanceQuotes(db: Database.Database): Promise<LiveTickerQuote[]> {
+  try {
+    const dyn = await refreshDynamicBinanceUniverse(db);
+    if (dyn.length >= 20) return dyn;
+  } catch { /* fallback to curated watchlist batch */ }
   const rows = db.prepare(
     `SELECT a.asset_key, a.symbol, a.binance_symbol FROM crypto_watchlist w
      JOIN crypto_assets a ON a.asset_key = w.asset_key WHERE a.binance_symbol IS NOT NULL`
   ).all() as Array<{ asset_key: string; symbol: string; binance_symbol: string }>;
   if (!rows.length) return [];
-
   const byBinance = new Map(rows.map((r) => [r.binance_symbol, r]));
-  const symbolsParam = encodeURIComponent(JSON.stringify(rows.map((r) => r.binance_symbol)));
-  const res = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${symbolsParam}`, { signal: AbortSignal.timeout(10000) });
+  const res = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(rows.map((r) => r.binance_symbol)))}`, { signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error(`Binance Live Ticker HTTP ${res.status}`);
 
   const tickers = (await res.json()) as Array<{
@@ -69,11 +73,8 @@ export async function refreshLiveBinanceQuotes(db: Database.Database): Promise<L
     for (const t of tickers) {
       const meta = byBinance.get(t.symbol);
       if (!meta) continue;
-      const price = Number(t.lastPrice);
-      const chg = Number(t.priceChangePercent);
-      const hi = Number(t.highPrice);
-      const lo = Number(t.lowPrice);
-      const qVol = Number(t.quoteVolume);
+      const price = Number(t.lastPrice); const chg = Number(t.priceChangePercent);
+      const hi = Number(t.highPrice); const lo = Number(t.lowPrice); const qVol = Number(t.quoteVolume);
       if (!Number.isFinite(price) || price <= 0) continue;
       upd.run(price, chg, qVol, now, meta.asset_key);
       quotes.push({
@@ -174,8 +175,9 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
   )));
 
   let action: IntradayBreakoutSignal["action"] = "WATCH"; let reason = "En attente d'un signal propre 15m/1h/4h.";
-  if (q.quoteVolume24hUsd < 5_000_000) { action = "AVOID"; reason = "Liquidité 24h < 5 M$ (risque de slippage excessif)."; }
-  else if (aboveEma50_4h && aboveVwap15m && (breakout4h || score >= 62) && rvol1h >= 1.15 && q.change24hPct < 28) {
+  if (q.quoteVolume24hUsd < 5_000_000 || k4.length < 65) {
+    action = "AVOID"; reason = k4.length < 65 ? "Listing trop récent (< 65 bougies 4h) — exclu par sécurité." : "Liquidité 24h < 5 M$ (risque de slippage excessif).";
+  } else if (aboveEma50_4h && aboveVwap15m && (breakout4h || score >= 62) && rvol1h >= 1.15 && q.change24hPct < 28) {
     action = "BUY_BREAKOUT"; reason = `LONG 15m/4h : au-dessus EMA50 & VWAP 15m, RVOL ${rvol1h.toFixed(2)}×, RSI15m ${rsi15m} (stop ${chandelierStop4h.toPrecision(5)} $).`;
   } else if (!aboveEma50_4h && !aboveVwap15m && (breakdown4h || shortScore >= 58) && q.change24hPct <= -2.2) {
     action = "SHORT_BREAKDOWN"; reason = `SHORT 15m/4h : sous EMA50 & VWAP 15m (${q.change24hPct.toFixed(1)} %/24h, RSI15m ${rsi15m}), stop short à ${chandelierShortStop4h.toPrecision(5)} $.`;

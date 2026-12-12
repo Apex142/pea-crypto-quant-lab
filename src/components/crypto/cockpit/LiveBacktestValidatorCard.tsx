@@ -20,10 +20,13 @@ interface ScenarioMetrics {
 
 interface ValidationReport {
   assetsTested: string[];
+  totalAssetDays: number;
   startDate: string;
   endDate: string;
   totalDays: number;
   horizons: number[];
+  targetAnnVolPct: number;
+  survivorshipDisclosure: string;
   benchmarkEqualWeightReturnPct: number;
   benchmarkMaxDrawdownPct: number;
   normal1x: ScenarioMetrics;
@@ -64,10 +67,10 @@ export function LiveBacktestValidatorCard() {
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
           <div>
             <h3 className="text-sm font-semibold text-white">
-              Audit Scientifique 5,5 Ans Binance (Causal • 1× &amp; 2× Coûts • DSR • Leave-One-Out)
+              Audit Massif 30 Cryptos × 5,5 Ans (~55 000 jours-actifs • Vol-Target 14% • 1× &amp; 2× Coûts)
             </h3>
             <p className="text-xs text-slate-400">
-              TSMOM multi-vitesses [10/30/60j] + tampon Carver • Signal clôture t → Exécution ouverture t+1 • 0 biais futur
+              TSMOM [10/30/60j] + Tampon Carver + Vol-Target 30j EWMA • Bougies clôturées t → Exécution t+1 • Leave-Sector-Out
             </p>
           </div>
         </div>
@@ -90,7 +93,7 @@ export function LiveBacktestValidatorCard() {
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-white transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            {loading ? "Calcul 2000j Binance..." : "Lancer Audit 5,5 Ans"}
+            {loading ? "Audit 30 cryptos (55k j)..." : "Lancer Audit 30 Cryptos"}
           </button>
         </div>
       </div>
@@ -102,20 +105,22 @@ export function LiveBacktestValidatorCard() {
       )}
 
       {report && (
-        <div className="space-y-3 text-xs">
+        <div className="space-y-2.5 text-xs">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-              <div className="text-slate-400 mb-1">Benchmark Buy &amp; Hold ({report.assetsTested.length} cryptos)</div>
+              <div className="text-slate-400 mb-1">
+                Benchmark Buy &amp; Hold ({report.assetsTested.length} cryptos • {report.totalAssetDays.toLocaleString("fr-FR")} j-actifs)
+              </div>
               <div className={`text-lg font-bold ${report.benchmarkEqualWeightReturnPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                 {report.benchmarkEqualWeightReturnPct > 0 ? "+" : ""}{report.benchmarkEqualWeightReturnPct}%
               </div>
               <div className="text-slate-400 mt-1">
-                Max DD : <span className="text-rose-400 font-medium">{report.benchmarkMaxDrawdownPct}%</span> • {report.startDate} → {report.endDate} ({report.totalDays}j)
+                Max DD : <span className="text-rose-400 font-medium">{report.benchmarkMaxDrawdownPct}%</span> • {report.startDate} → {report.endDate}
               </div>
             </div>
 
             {[
-              { title: "Stratégie 1× Coûts (25 bps/sens)", m: report.normal1x },
+              { title: `Stratégie 1× Coûts (VT ${report.targetAnnVolPct}%)`, m: report.normal1x },
               { title: "Stress-Test 2× Coûts (50 bps/sens)", m: report.stressed2x },
             ].map(({ title, m }) => (
               <div key={title} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
@@ -127,7 +132,7 @@ export function LiveBacktestValidatorCard() {
                   </span>
                 </div>
                 <div className="text-slate-300 mt-1">
-                  Max DD <span className="text-amber-300">{m.maxDrawdownPct}%</span> • Sharpe {m.sharpeAnn} • Sortino {m.sortinoAnn} • DSR {(m.deflatedSharpeProb * 100).toFixed(1)}%
+                  Max DD <span className="text-emerald-300 font-medium">{m.maxDrawdownPct}%</span> • Sharpe {m.sharpeAnn} • Sortino {m.sortinoAnn} • DSR {(m.deflatedSharpeProb * 100).toFixed(1)}%
                 </div>
               </div>
             ))}
@@ -135,7 +140,7 @@ export function LiveBacktestValidatorCard() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2">
             <span className="text-slate-300">
-              Stabilité Leave-One-Coin-Out (2× coûts) :{" "}
+              Robustesse Leave-SOL &amp; Leave-Sector-Out (2× coûts) :{" "}
               <strong className="text-emerald-400">{report.leaveOneOutPositiveRatio} positifs</strong>
             </span>
             <div className="flex flex-wrap gap-1.5">
@@ -153,6 +158,8 @@ export function LiveBacktestValidatorCard() {
               ))}
             </div>
           </div>
+
+          <p className="text-[11px] text-slate-400">{report.survivorshipDisclosure}</p>
         </div>
       )}
     </div>

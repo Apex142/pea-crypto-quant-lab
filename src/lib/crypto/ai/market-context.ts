@@ -9,6 +9,7 @@ import {
   upsertCryptoBars,
 } from "../providers/market";
 import { syncCryptoNewsFeeds } from "../news/feeds";
+import { syncSocialMoodAndCrowdPositioning } from "../news/social-mood";
 import { computeCryptoScienceSnapshot } from "../quant/science-engine";
 import { MlFeatureVector } from "../quant/online-ml";
 import { IntradayBreakoutSignal, LiveTickerQuote } from "../execution/live-autopilot";
@@ -62,6 +63,7 @@ export async function maybeRefreshNewsAndMacro(
 
   await Promise.allSettled([
     syncCryptoNewsFeeds(db),
+    syncSocialMoodAndCrowdPositioning(db),
     syncCryptoMacroAndOnChain(db),
     ...topAssets.slice(0, 8).map((a) => syncCryptoDerivatives(db, a.assetKey, a.binanceSymbol)),
   ]);
@@ -156,7 +158,7 @@ export async function hydrateTopCandidatesContext(
   topCandidates: IntradayBreakoutSignal[],
   emit: (step: string, detail: string, pct: number) => void
 ): Promise<Map<string, OrderBookMicro>> {
-  const missingDaily = topCandidates.filter((s) => getCryptoBars(db, s.assetKey, "1d", 80).length < 60);
+  const missingDaily = topCandidates.filter((s) => getCryptoBars(db, s.assetKey, "1d", 80).length < 60).slice(0, 4);
   if (missingDaily.length > 0) {
     emit("daily_backfill", `Backfill 1j (${missingDaily.map((m) => m.symbol).join(", ")}) pour Hurst/Kalman/GARCH...`, 48);
     await Promise.allSettled(
@@ -166,7 +168,7 @@ export async function hydrateTopCandidatesContext(
       })
     );
   }
-  emit("orderbook", "Lecture du carnet d'ordres Binance (Order Book Imbalance & Spread) sur le Top 6...", 56);
+  emit("orderbook", `Lecture du carnet d'ordres Binance (Imbalance & Spread) sur le Top ${topCandidates.length}...`, 56);
   const orderBooks = new Map<string, OrderBookMicro>();
   await Promise.all(
     topCandidates.map(async (s) => {

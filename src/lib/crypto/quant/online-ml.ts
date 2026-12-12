@@ -54,7 +54,7 @@ export { evaluateMaturedMlExperiences, recordMlExperience } from "./ml/experienc
  * - Sortino-Penalized Economic Utility Bandit (with Shadow Counterfactual Learning) + Quarter-Kelly Sizer
  */
 export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary {
-  const { totalRecorded, evalRows } = loadRecentEvaluatedExperiences(db, 600);
+  const { totalRecorded, evalRows } = loadRecentEvaluatedExperiences(db, 1200);
   const bandit = computeRegimeBandit(evalRows);
   const nowMs = Date.now();
   const samples = buildTrainingSamples(evalRows, nowMs);

@@ -17,8 +17,9 @@ export function recordCycleMlExperiences(params: {
   brainUsed: string;
   mlModel: OnlineMlModelSummary;
   getFeatures: (sig: IntradayBreakoutSignal) => MlFeatureVector;
+  createdAt?: string;
 }): void {
-  const { db, topCandidates, aiOut, postProj, brainUsed, mlModel, getFeatures } = params;
+  const { db, topCandidates, aiOut, postProj, brainUsed, mlModel, getFeatures, createdAt } = params;
   const decBySym = new Map(aiOut.decisions.map((d) => [d.symbol.toUpperCase(), d.action]));
   const posDirBySym = new Map(postProj.positions.map((p) => [p.symbol.toUpperCase(), p.direction]));
 
@@ -36,6 +37,7 @@ export function recordCycleMlExperiences(params: {
       entryPriceUsd: s.priceUsd,
       features: feat,
       predictedProb: mlModel.predictWinProb(feat, sideForPred),
+      createdAt,
     });
   }
 }
@@ -46,6 +48,7 @@ export function insertAiAgentCycle(
     now: string;
     brainUsed: string;
     aiOut: AutonomousDecisionOutput;
+    mascotLineOverride?: string;
     dispersionPct: number;
     sha256: string;
     actionsExecuted: string[];
@@ -79,7 +82,7 @@ export function insertAiAgentCycle(
         params.equityAfter,
         params.profitUsd,
         params.profitPct,
-        params.aiOut.mascot_one_liner
+        params.mascotLineOverride ?? params.aiOut.mascot_one_liner
       );
     return Number(r.lastInsertRowid);
   });

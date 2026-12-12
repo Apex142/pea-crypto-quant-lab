@@ -7,6 +7,9 @@ import { computeDeflatedSharpeRatio, DailyOhlcvBar, runNestedMultiYearValidation
 import { computeAfterTaxProjection, estimateRealisticStopFill } from "@/lib/crypto/execution/execution-realism";
 import { computePortfolioRiskBudget } from "@/lib/crypto/quant/portfolio-risk-budget";
 import { computeMultiSpeedTsmomForecast, shouldRebalancePosition } from "@/lib/crypto/quant/tsmom-forecast";
+import { isInstitutionalSpotUsdtSymbol } from "@/lib/crypto/execution/binance-universe";
+import { buildPostExecutionNovaSummary } from "@/lib/crypto/ai/nova-narrator";
+import { aggregateSocialMoodAndPositioning, scoreSingleSocialPost } from "@/lib/crypto/news/social-sentiment-scorer";
 import { PaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 
 function makeMemDb() {
@@ -140,5 +143,82 @@ describe("Failure-Mode Institutional Defenses (F1-F6 + TSMOM + Carver Buffer)", 
     const b = computePortfolioRiskBudget({ portfolio: port, sigBySym: new Map(), candidateAtr4hPct: 5, candidateWeightFrac: 0.3, candidateSide: "LONG" });
     expect(b.stressLossPct).toBeGreaterThan(12);
     expect(b.stressBudgetScalar).toBeLessThan(1.0);
+  });
+
+  it("Universe 140+ Filter: rejects stablecoins, leveraged tokens, wrapped duplicates, and illiquid microcaps while keeping liquid majors", () => {
+    expect(isInstitutionalSpotUsdtSymbol("SOLUSDT", 450_000_000, 120_000)).toBe(true);
+    expect(isInstitutionalSpotUsdtSymbol("ENAUSDT", 85_000_000, 45_000)).toBe(true);
+    expect(isInstitutionalSpotUsdtSymbol("USDCUSDT", 900_000_000, 300_000)).toBe(false);
+    expect(isInstitutionalSpotUsdtSymbol("FDUSDUSDT", 500_000_000, 100_000)).toBe(false);
+    expect(isInstitutionalSpotUsdtSymbol("BTCUPUSDT", 50_000_000, 20_000)).toBe(false);
+    expect(isInstitutionalSpotUsdtSymbol("WBTCUSDT", 50_000_000, 20_000)).toBe(false);
+    expect(isInstitutionalSpotUsdtSymbol("TINYUSDT", 2_000_000, 10_000)).toBe(false);
+    expect(isInstitutionalSpotUsdtSymbol("BOTUSDT", 20_000_000, 800)).toBe(false);
+  });
+
+  it("Post-Execution Plain-French Nova Narrator: explains intent, why 0 order ran when blocked, and warns on losing positions", () => {
+    const port: PaperPortfolioProjection = {
+      initialVirtualEquityUsd: 100, cashUsd: 75, positionsValueUsd: 24, totalEquityUsd: 99,
+      unrealizedPnlUsd: -0.45, realizedPnlUsd: -0.55, totalFeesUsd: 0.2,
+      drawdownFromInitialPct: -1, drawdownPauseActive: false, invariantBalanced: true,
+      positions: [
+        { assetKey: "crypto:PEPE", symbol: "PEPE", direction: "LONG", qty: 100, qtyAtomic: "100", avgEntryPriceUsd: 0.25, lastPriceUsd: 0.245, marketValueUsd: 24.5, unrealizedPnlUsd: -0.5, unrealizedPnlPct: -2.0, weightPct: 24.7, stopLossUsd: 0.23, takeProfitUsd: null },
+      ],
+    };
+    const msg = buildPostExecutionNovaSummary({
+      universeScannedCount: 132,
+      deepScannedCount: 24,
+      aiOut: {
+        regime_assessment: "ATTACK_MODERATE",
+        market_thesis: "test",
+        sector_rotation_view: "test",
+        self_critique: "test",
+        mascot_one_liner: "old hype text",
+        decisions: [
+          { symbol: "ENA", action: "BUY", allocation_pct: 25, conviction_0_100: 78, hypothesis: "", if_confirmed: "", invalidation: "", quant_reason: "", news_factor: "" },
+        ],
+      },
+      actionsExecuted: ["[Bouclier Chop] BUY ENA bloqué (CHOP=66, ER=0.14) — frais épargnés."],
+      ordersExecuted: 0,
+      portfolio: port,
+    });
+    expect(msg).toContain("132 cryptos scannées");
+    expect(msg).toContain("acheter ENA");
+    expect(msg).toContain("Pourquoi 0 ordre");
+    expect(msg).toContain("marché trop indécis");
+    expect(msg).toContain("PEPE recule");
+  });
+
+  it("Social Mood & Crowd Positioning (Codex Spec): handles negation, discounts spam, detects Euphoria Crowding (E=1) & Contrarian Panic (C=1)", () => {
+    const neg = scoreSingleSocialPost("No crash today, not bearish at all");
+    expect(neg.polarity).toBeGreaterThan(0);
+
+    const spam = scoreSingleSocialPost("FREE CRYPTO AIRDROP 100x moon join t.me/scam");
+    expect(spam.quality).toBe(0.1);
+
+    // Extreme Euphoria Crowding (high hype + crowded retail L/S = 2.6x)
+    const euphoria = aggregateSocialMoodAndPositioning(
+      [
+        { source: "Mastodon", text: "Bitcoin bullish breakout rally moon parabolic 100x fomo!", ageHours: 0.5, engagement: 20, author: "a1" },
+        { source: "Reddit", text: "Ethereum surge ath institutional inflows rocket wagmi!", ageHours: 1, engagement: 50, author: "a2" },
+      ],
+      { btcGlobalLsRatio: 2.6, btcTopTraderLsRatio: 1.4, btcTakerBuySellRatio: 0.92, ethGlobalLsRatio: 2.3, ethTopTraderLsRatio: 1.5 },
+      10
+    );
+    expect(euphoria.crowdingEuphoriaFlag).toBe(true);
+    expect(euphoria.moodLabel).toBe("EUPHORIE_CROWD");
+    expect(euphoria.cohortDivergenceLog).toBeLessThan(0); // retail more long than top traders
+
+    // Contrarian Panic Candidate (deep negative mood + top traders higher L/S than retail + positive taker flow)
+    const panic = aggregateSocialMoodAndPositioning(
+      [
+        { source: "Mastodon", text: "Crypto crash dump capitulation liquidation panic bleed", ageHours: 0.5, engagement: 15, author: "b1" },
+        { source: "HackerNews", text: "Bitcoin selloff fear collapse outflows", ageHours: 1, engagement: 40, author: "b2" },
+      ],
+      { btcGlobalLsRatio: 1.1, btcTopTraderLsRatio: 1.6, btcTakerBuySellRatio: 1.08, ethGlobalLsRatio: 1.0, ethTopTraderLsRatio: 1.4 },
+      4
+    );
+    expect(panic.contrarianPanicCandidate).toBe(true);
+    expect(panic.cohortDivergenceLog).toBeGreaterThan(0.12);
   });
 });

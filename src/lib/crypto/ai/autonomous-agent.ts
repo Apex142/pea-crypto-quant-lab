@@ -3,6 +3,7 @@ import { evaluateMaturedMlExperiences, trainOnlineMlModel } from "../quant/onlin
 import { rankAlphaCandidates } from "../quant/alpha-ranker";
 import { runConvexityAccelerator } from "../quant/convexity-accelerator";
 import { assessBlackSwanShock } from "../news/shock-detector";
+import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
 import {
   compute30DayOperationalTracker,
@@ -21,6 +22,7 @@ import {
   maybeRefreshNewsAndMacro,
 } from "./market-context";
 import { applyMechanicalProfitLocks, executeValidatedDecisions } from "./risk-guards";
+import { buildPostExecutionNovaSummary } from "./nova-narrator";
 
 export { AutonomousDecisionSchema } from "./brains/types";
 export type { AutonomousCycleReport, AutonomousDecisionOutput, AutonomousProgressEvent } from "./brains/types";
@@ -43,11 +45,11 @@ export async function runAutonomousAiTradingCycle(
   const now = new Date().toISOString();
   const equityBefore = getPaperPortfolioProjection(db).totalEquityUsd;
 
-  emit("quotes", "Récupération des prix Binance Spot en direct (32+ cryptos)...", 12);
+  emit("quotes", "Découverte & prix en direct de 120+ cryptos liquides Binance Spot...", 12);
   const quotes = await refreshLiveBinanceQuotes(db);
   const sectorPerf24h = computeSectorPerf24h(quotes);
 
-  emit("intraday_scan", "Parallélisation Actus/Macro (cap 5.5s) + Scan Multi-Timeframe 15m/1h/4h...", 30);
+  emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 24...`, 30);
   const newsWithCap = Promise.race([
     maybeRefreshNewsAndMacro(
       db,
@@ -61,8 +63,8 @@ export async function runAutonomousAiTradingCycle(
   ]);
   if (!didSyncNews) emit("news_macro_cached", "Actus & Macro en cache (< 8 min ou cap latence 5.5s).", 42);
 
-  const top6 = mechScan.signals.slice(0, 6);
-  const orderBooks = await hydrateTopCandidatesContext(db, top6, emit);
+  const top10 = mechScan.signals.slice(0, 10);
+  const orderBooks = await hydrateTopCandidatesContext(db, top10, emit);
 
   const sigBySym = new Map(mechScan.signals.map((s) => [s.symbol.toUpperCase(), s]));
   const mechLock = applyMechanicalProfitLocks({ db, now, regime: mechScan.regime, sigBySym });
@@ -110,7 +112,7 @@ export async function runAutonomousAiTradingCycle(
     btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, orderBooks, sectorPerf24h, mlModel,
   });
 
-  emit("dossier_ready", `Dossier IA prêt (${stats.candidatesAnalyzed} cryptos classées Alpha, ${stats.orderbooksFetched} carnets, Bandit ${mlModel.bandit?.recommendedArm ?? "—"})...`, 66);
+  emit("dossier_ready", `Dossier IA prêt (${stats.candidatesAnalyzed} leaders / ${quotes.length} cryptos, ${stats.orderbooksFetched} carnets)...`, 66);
 
   const cfgModel = db.prepare("SELECT value FROM crypto_config WHERE key = 'codex_model'").get() as { value: string } | undefined;
   const brainChain = options.brainChain ?? new TradingBrainChain();
@@ -131,8 +133,10 @@ export async function runAutonomousAiTradingCycle(
     actionsExecuted.push(`Cerveau ${brainUsed} : discipline respectée, aucun ordre forcé sur ce cycle.`);
   }
 
+  // Record 18 multi-asset ML observations stamped with canonical cycle timestamp (leak-free timestamp-block CV)
   recordCycleMlExperiences({
-    db, topCandidates: top6, aiOut, postProj: getPaperPortfolioProjection(db), brainUsed, mlModel, getFeatures,
+    db, topCandidates: rankedSignals.slice(0, 18), aiOut, postProj: getPaperPortfolioProjection(db),
+    brainUsed, mlModel, getFeatures, createdAt: now,
   });
 
   const finalProj = getPaperPortfolioProjection(db, { persistHwm: true });
@@ -140,17 +144,25 @@ export async function runAutonomousAiTradingCycle(
   const profitUsd = Number((finalProj.totalEquityUsd - finalProj.initialVirtualEquityUsd).toFixed(2));
   const profitPct = finalProj.initialVirtualEquityUsd > 0 ? Number(((profitUsd / finalProj.initialVirtualEquityUsd) * 100).toFixed(2)) : 0;
 
+  // Post-execution plain-French Nova explanation (intent + what went well + what went wrong/blocked)
+  const novaLine = buildPostExecutionNovaSummary({
+    universeScannedCount: quotes.length,
+    deepScannedCount: mechScan.signals.length,
+    aiOut, actionsExecuted, ordersExecuted, portfolio: finalProj, blackSwanShock, mlModel,
+    socialMoodLabel: loadCachedSocialMoodSnapshot(db)?.summary.moodLabel,
+  });
+
   const cycleId = insertAiAgentCycle(db, {
-    now, brainUsed, aiOut, dispersionPct: mechScan.dispersionPct, sha256,
+    now, brainUsed, aiOut, mascotLineOverride: novaLine, dispersionPct: mechScan.dispersionPct, sha256,
     actionsExecuted, ordersExecuted, equityBefore, equityAfter: finalProj.totalEquityUsd, profitUsd, profitPct,
   });
 
-  emit("done", `Cycle #${cycleId} terminé (${brainUsed}) — ${ordersExecuted} ordre(s), capital ${finalProj.totalEquityUsd.toFixed(2)} $.`, 100);
+  emit("done", `Cycle #${cycleId} terminé (${brainUsed}) — ${ordersExecuted} ordre(s), ${quotes.length} cryptos scannées, capital ${finalProj.totalEquityUsd.toFixed(2)} $.`, 100);
 
   return {
     cycleId, runAt: now, brainUsed, regime: aiOut.regime_assessment,
     dispersionPct: mechScan.dispersionPct, btcChange24hPct: mechScan.btcChange24hPct,
-    mascotOneLiner: aiOut.mascot_one_liner, marketThesis: aiOut.market_thesis,
+    mascotOneLiner: novaLine, marketThesis: aiOut.market_thesis,
     sectorRotationView: aiOut.sector_rotation_view, selfCritique: aiOut.self_critique,
     decisions: aiOut.decisions, actionsExecuted, ordersExecuted,
     signals: rankedSignals, portfolio: finalProj,

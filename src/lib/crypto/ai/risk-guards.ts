@@ -7,6 +7,7 @@ import { assessPreTradeExecutionCost } from "../quant/execution-cost-guard";
 import { computePortfolioRiskBudget } from "../quant/portfolio-risk-budget";
 import { recordShadowBlockedExperience } from "../quant/ml/counterfactual-tracker";
 import { NewsShockAssessment } from "../news/shock-detector";
+import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { AutonomousDecisionOutput, OrderBookMicro } from "./brains/types";
 
 export { applyMechanicalProfitLocks } from "./profit-locks";
@@ -14,7 +15,7 @@ export { applyMechanicalProfitLocks } from "./profit-locks";
 /**
  * Chain of Responsibility Risk Guards (Gemini, Codex, AND Quant):
  * - Exits (SELL/COVER) ALWAYS bypass cooldown & circuit breakers
- * - Openings pass Cooldown -> Black-Swan Shock -> Chop Shield -> Sector -> Execution Cost -> Portfolio Risk g(D)*m_t*s_t -> ML/Bandit -> Kelly
+ * - Openings pass Cooldown -> Black-Swan Shock -> Chop Shield -> Sector -> Execution Cost -> Portfolio Risk g(D)*m_t*s_t -> Crowding Euphoria -> ML/Bandit -> Kelly
  */
 export function executeValidatedDecisions(params: {
   db: Database.Database;
@@ -30,6 +31,7 @@ export function executeValidatedDecisions(params: {
 }): { actionsExecuted: string[]; ordersExecuted: number } {
   const { db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed, blackSwanShock, getFeatures } = params;
   const btcChg = params.btcChange24hPct ?? 0;
+  const socialMood = loadCachedSocialMoodSnapshot(db);
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
   const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
@@ -163,10 +165,11 @@ export function executeValidatedDecisions(params: {
       ? Math.max(0.025, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd)
       : Math.max(0.025, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
 
+    const crowdingScale = side === "LONG" && socialMood?.summary.crowdingEuphoriaFlag ? 0.75 : 1.0;
     const sizing = mlModel.computeKellySizing({
       features: feat, side, equityUsd: liveProj.totalEquityUsd, cashUsd: liveProj.cashUsd,
       currentGrossExposureUsd: liveProj.positionsValueUsd,
-      requestedAllocPct: Math.min(maxAlloc, Math.max(15, dec.allocation_pct)) * portBudget.combinedRiskScalar,
+      requestedAllocPct: Math.min(maxAlloc, Math.max(15, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
       stopDistanceFrac: stopDist,
     });
 

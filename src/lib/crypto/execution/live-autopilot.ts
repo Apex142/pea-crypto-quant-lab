@@ -52,18 +52,21 @@ export async function runLiveAutoPilotCycle(
 
   const projBefore = getPaperPortfolioProjection(db);
   const heldKeys = new Set(projBefore.positions.map((p) => p.assetKey));
+  const anchorSyms = new Set(["BTC", "ETH", "SOL", "BNB"]);
   const candidates = quotes
-    .filter((q) => q.quoteVolume24hUsd >= 5_000_000 || heldKeys.has(q.assetKey))
+    .filter((q) => q.quoteVolume24hUsd >= 8_000_000 || heldKeys.has(q.assetKey) || anchorSyms.has(q.symbol.toUpperCase()))
     .sort((a, b) => {
-      const aScore = (heldKeys.has(a.assetKey) ? 1000 : 0) + a.range24hPct + Math.abs(a.change24hPct);
-      const bScore = (heldKeys.has(b.assetKey) ? 1000 : 0) + b.range24hPct + Math.abs(b.change24hPct);
+      const aPri = heldKeys.has(a.assetKey) ? 2000 : anchorSyms.has(a.symbol.toUpperCase()) ? 900 : 0;
+      const bPri = heldKeys.has(b.assetKey) ? 2000 : anchorSyms.has(b.symbol.toUpperCase()) ? 900 : 0;
+      const aScore = aPri + a.range24hPct + Math.abs(a.change24hPct) + Math.min(8, Math.log10(Math.max(1e6, a.quoteVolume24hUsd)) - 6);
+      const bScore = bPri + b.range24hPct + Math.abs(b.change24hPct) + Math.min(8, Math.log10(Math.max(1e6, b.quoteVolume24hUsd)) - 6);
       return bScore - aScore;
     })
-    .slice(0, 10);
+    .slice(0, 24);
 
   const rawSignals: IntradayBreakoutSignal[] = [];
-  for (let i = 0; i < candidates.length; i += 5) {
-    const settled = await Promise.allSettled(candidates.slice(i, i + 5).map(analyzeIntradayCandidate));
+  for (let i = 0; i < candidates.length; i += 8) {
+    const settled = await Promise.allSettled(candidates.slice(i, i + 8).map(analyzeIntradayCandidate));
     for (const r of settled) if (r.status === "fulfilled") rawSignals.push(r.value);
   }
   const signals = rawSignals.sort((a, b) => Math.max(b.explosiveScore, b.shortScore) - Math.max(a.explosiveScore, a.shortScore));
