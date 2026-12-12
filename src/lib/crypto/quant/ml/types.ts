@@ -14,6 +14,10 @@ export interface MlFeatureVector {
   kalmanVelPct?: number; // rolling 1D Kalman velocity (% / bar)
   hurst?: number; // rolling Hurst exponent (0.5 = random walk)
   fearGreed?: number; // 0..100 (neutral 50)
+  // V2 backward-compatible alpha & microstructure features (0 on V1 rows)
+  relStrengthBtcPct?: number; // asset 24h return - BTC 24h return
+  takerBuyPressure?: number; // 2 * takerBuyQuoteVol / quoteVol - 1 in [-1, +1]
+  trendRegimeInteraction?: number; // non-linear trend x BTC regime interaction
 }
 
 export interface MlTriClassProbs {
@@ -23,6 +27,46 @@ export interface MlTriClassProbs {
   edgeLong: number;
   edgeShort: number;
   entropy: number;
+}
+
+export interface ExpectedReturnPrediction {
+  expectedRawReturnPct: number;
+  expectedNetReturnPct: number; // net of round-trip cost (0.35%)
+  lowerBoundNetPct: number; // conservative LCB = net - 0.85 * SE
+  residualVolPct: number;
+  positiveExpectancy: boolean;
+}
+
+export interface HedgeEnsembleSummary {
+  slowWeight: number; // 14-day half-life expert weight
+  fastWeight: number; // 3-day half-life expert weight
+  timestampBucketsEvaluated: number;
+}
+
+export interface DriftMonitorSummary {
+  status: "STABLE" | "DRIFT_ALERT";
+  pageHinkleyStat: number;
+  threshold: number;
+  riskDampener: number; // 1.0 when STABLE, 0.78 on DRIFT_ALERT
+  detail: string;
+}
+
+export interface KellySizingInput {
+  features: MlFeatureVector;
+  side: "LONG" | "SHORT";
+  equityUsd: number;
+  cashUsd: number;
+  currentGrossExposureUsd: number;
+  requestedAllocPct: number;
+  stopDistanceFrac: number;
+}
+
+export interface KellySizingResult {
+  notionalUsd: number;
+  kellyFraction: number;
+  sizingMultiplier: number;
+  riskCapUsd: number;
+  reason: string;
 }
 
 export interface OnlineMlOosMetrics {
@@ -35,6 +79,8 @@ export interface OnlineMlOosMetrics {
   eceOos: number | null;
   directionalAccuracyOosPct: number | null;
   calibratedTemperature?: number;
+  returnMaeOosPct?: number | null;
+  returnHitRateOosPct?: number | null;
 }
 
 export type BanditArmId = "MOMENTUM_LONG" | "MEAN_REVERT_LONG" | "BREAKDOWN_SHORT" | "DEFENSIVE_CASH";
@@ -44,12 +90,13 @@ export interface BanditArmStats {
   pulls: number;
   discountedWinRatePct: number;
   avgNetReturnPct: number;
+  economicUtility: number;
   ucbScore: number;
 }
 
 export interface RegimeBanditSummary {
   recommendedArm: BanditArmId;
-  sizingTilt: number; // bounded [0.80, 1.20]
+  sizingTilt: number; // bounded [0.85, 1.15]
   arms: BanditArmStats[];
   rationale: string;
 }
@@ -64,6 +111,8 @@ export interface OnlineMlModelSummary {
   mistakesCount: number;
   oosMetrics: OnlineMlOosMetrics;
   bandit?: RegimeBanditSummary;
+  ensemble?: HedgeEnsembleSummary;
+  drift?: DriftMonitorSummary;
   featureWeights: Record<string, number>;
   longWeights: Record<string, number>;
   shortWeights: Record<string, number>;
@@ -78,12 +127,15 @@ export interface OnlineMlModelSummary {
   }>;
   predictProbs: (f: MlFeatureVector) => MlTriClassProbs;
   predictWinProb: (f: MlFeatureVector, side?: "LONG" | "SHORT") => number;
+  predictExpectedReturn: (f: MlFeatureVector, side?: "LONG" | "SHORT") => ExpectedReturnPrediction;
   computeSizingMultiplier: (f: MlFeatureVector, side: "LONG" | "SHORT") => number;
+  computeKellySizing: (input: KellySizingInput) => KellySizingResult;
 }
 
 export interface TrainingSample {
   x: number[];
   yClass: 0 | 1 | 2;
+  realizedReturnPct: number;
   tsMs: number;
   evaluatedAtMs: number;
   weight: number;
@@ -104,6 +156,9 @@ export const ML_FEATURE_KEYS = [
   "kalmanVelPct",
   "hurst",
   "fearGreed",
+  "relStrengthBtcPct",
+  "takerBuyPressure",
+  "trendRegimeInteraction",
 ] as const;
 
 export type FeatureKey = (typeof ML_FEATURE_KEYS)[number];

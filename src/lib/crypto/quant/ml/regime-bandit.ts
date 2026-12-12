@@ -8,6 +8,7 @@ import {
 import { EvaluatedExperienceRow } from "./experience-repo";
 
 const BANDIT_HALF_LIFE_HOURS = 48;
+const DOWNSIDE_RISK_AVERSION = 0.25; // Quadratic Sortino penalty on negative net returns
 
 function classifyArm(row: EvaluatedExperienceRow, feat: Partial<MlFeatureVector>): BanditArmId {
   const act = row.decision_action;
@@ -24,29 +25,33 @@ function classifyArm(row: EvaluatedExperienceRow, feat: Partial<MlFeatureVector>
   return "DEFENSIVE_CASH";
 }
 
-function computeNetReward(arm: BanditArmId, realizedRetPct: number): number {
+/**
+ * Risk-Penalized Economic Utility:
+ * U_t = r_net - lambda * min(0, r_net)^2 (Sortino downside penalty).
+ * DEFENSIVE_CASH has strictly 0.0 utility (zero artificial win-rate bias!).
+ */
+function computeEconomicReward(arm: BanditArmId, realizedRetPct: number): { netRet: number; utility: number } {
   const cost = DIRECTIONAL_HURDLE_PCT;
-  if (arm === "MOMENTUM_LONG" || arm === "MEAN_REVERT_LONG") {
-    return realizedRetPct - cost;
+  if (arm === "DEFENSIVE_CASH") {
+    return { netRet: 0, utility: 0 };
   }
-  if (arm === "BREAKDOWN_SHORT") {
-    return -realizedRetPct - cost;
-  }
-  // DEFENSIVE_CASH rewarded positively if market dropped sharply or chopped flat inside fee hurdle
-  return Math.abs(realizedRetPct) <= cost ? 0.15 : realizedRetPct < -1.5 ? 0.4 : -Math.max(0, realizedRetPct - 2.0) * 0.2;
+  const netRet =
+    arm === "BREAKDOWN_SHORT" ? -realizedRetPct - cost : realizedRetPct - cost;
+  const downside = Math.min(0, netRet);
+  const utility = netRet - DOWNSIDE_RISK_AVERSION * downside * downside;
+  return { netRet, utility };
 }
 
 /**
- * Discounted UCB1 Contextual Bandit over 4 tactical trading arms.
- * Continuously adapts policy preference & sizing tilt from real-time evaluated net returns
- * with exponential decay (48h half-life) so non-stationary crypto regime shifts adapt fast!
+ * Economic Utility Discounted UCB1 Contextual Bandit over 4 tactical arms.
+ * Adapts policy preference & sizing tilt using time-decayed Sortino-penalized net utility (48h half-life).
  */
 export function computeRegimeBandit(evalRows: EvaluatedExperienceRow[]): RegimeBanditSummary {
   const allArms: BanditArmId[] = ["MOMENTUM_LONG", "MEAN_REVERT_LONG", "BREAKDOWN_SHORT", "DEFENSIVE_CASH"];
   const acc = new Map<
     BanditArmId,
-    { pulls: number; weightSum: number; winWeight: number; retWeightSum: number }
-  >(allArms.map((a) => [a, { pulls: 0, weightSum: 0, winWeight: 0, retWeightSum: 0 }]));
+    { pulls: number; weightSum: number; winWeight: number; retWeightSum: number; utilWeightSum: number }
+  >(allArms.map((a) => [a, { pulls: 0, weightSum: 0, winWeight: 0, retWeightSum: 0, utilWeightSum: 0 }]));
 
   const nowMs = Date.now();
   let totalDiscountedPulls = 0;
@@ -62,29 +67,33 @@ export function computeRegimeBandit(evalRows: EvaluatedExperienceRow[]): RegimeB
     const tsMs = new Date(row.created_at).getTime();
     const ageHours = Math.max(0, (nowMs - (Number.isFinite(tsMs) ? tsMs : nowMs)) / 3_600_000);
     const w = Math.max(0.05, Math.exp((-Math.LN2 * ageHours) / BANDIT_HALF_LIFE_HOURS));
-    const netRet = computeNetReward(arm, row.realized_return_pct);
-    const isWin = netRet > 0 ? 1 : 0;
+    const { netRet, utility } = computeEconomicReward(arm, row.realized_return_pct);
+    const isWin = arm === "DEFENSIVE_CASH" ? (Math.abs(row.realized_return_pct) <= DIRECTIONAL_HURDLE_PCT ? 1 : 0) : netRet > 0 ? 1 : 0;
 
     const st = acc.get(arm)!;
     st.pulls += 1;
     st.weightSum += w;
     st.winWeight += w * isWin;
     st.retWeightSum += w * netRet;
+    st.utilWeightSum += w * utility;
     totalDiscountedPulls += w;
   }
 
   const arms: BanditArmStats[] = allArms.map((arm) => {
     const st = acc.get(arm)!;
-    // Bayesian Beta(2, 2) smoothing so unexplored arms start neutral (50%) and get fair UCB exploration
     const winProb = (st.winWeight + 1.0) / (st.weightSum + 2.0);
     const avgNet = st.weightSum > 0 ? st.retWeightSum / st.weightSum : 0;
-    const explore = Math.sqrt((1.2 * Math.log(Math.max(2, totalDiscountedPulls + 2))) / (st.weightSum + 1.0));
-    const ucbScore = Number((winProb + Math.max(-0.2, Math.min(0.25, avgNet / 10)) + 0.15 * explore).toFixed(4));
+    // Bayesian shrinkage of utility toward 0 for unexplored arms
+    const avgUtility = st.utilWeightSum / (st.weightSum + 2.0);
+    const explore = Math.sqrt((1.0 * Math.log(Math.max(2, totalDiscountedPulls + 2))) / (st.weightSum + 1.5));
+    // Pure economic UCB score: normalized utility + bounded UCB exploration bonus
+    const ucbScore = Number((0.5 + Math.max(-0.45, Math.min(0.45, avgUtility / 5)) + 0.12 * explore).toFixed(4));
     return {
       arm,
       pulls: st.pulls,
       discountedWinRatePct: Number((winProb * 100).toFixed(1)),
       avgNetReturnPct: Number(avgNet.toFixed(2)),
+      economicUtility: Number(avgUtility.toFixed(3)),
       ucbScore,
     };
   });
@@ -92,11 +101,11 @@ export function computeRegimeBandit(evalRows: EvaluatedExperienceRow[]): RegimeB
   const ranked = [...arms].sort((a, b) => b.ucbScore - a.ucbScore);
   const best = ranked[0];
   const sizingTilt =
-    best.pulls < 4
+    best.pulls < 4 || best.arm === "DEFENSIVE_CASH"
       ? 1.0
-      : best.avgNetReturnPct >= 0.8
+      : best.economicUtility >= 0.45
       ? 1.15
-      : best.avgNetReturnPct <= -0.6
+      : best.economicUtility <= -0.45
       ? 0.85
       : 1.0;
 
@@ -104,6 +113,6 @@ export function computeRegimeBandit(evalRows: EvaluatedExperienceRow[]): RegimeB
     recommendedArm: best.arm,
     sizingTilt,
     arms: ranked,
-    rationale: `Bandit UCB1 (demi-vie 48h) privilégie ${best.arm} (WR ${best.discountedWinRatePct} %, net moyen ${best.avgNetReturnPct >= 0 ? "+" : ""}${best.avgNetReturnPct} %, ${best.pulls} obs).`,
+    rationale: `Bandit Économique UCB1 (Sortino, 48h) privilégie ${best.arm} (utilité ${best.economicUtility >= 0 ? "+" : ""}${best.economicUtility}, net ${best.avgNetReturnPct >= 0 ? "+" : ""}${best.avgNetReturnPct} %, WR ${best.discountedWinRatePct} %, ${best.pulls} obs).`,
   };
 }

@@ -2,7 +2,10 @@ import Database from "better-sqlite3";
 import {
   CLASS_LONG,
   CLASS_SHORT,
+  ExpectedReturnPrediction,
   FeatureKey,
+  KellySizingInput,
+  KellySizingResult,
   ML_FEATURE_KEYS,
   MlFeatureVector,
   MlTriClassProbs,
@@ -15,14 +18,22 @@ import {
   PRIOR_W,
   vectorizeFeatures,
 } from "./ml/features";
-import { calibrateTemperature, fitSoftmaxRidge } from "./ml/softmax-ridge";
+import { calibrateTemperature } from "./ml/softmax-ridge";
 import { loadRecentEvaluatedExperiences } from "./ml/experience-repo";
 import { computeRegimeBandit } from "./ml/regime-bandit";
 import { buildTrainingSamples, evaluatePromotionGate } from "./ml/promotion-gate";
+import { fitHuberReturnHead, predictExpectedReturnFromHead } from "./ml/return-head";
+import { fitHedgeEnsembleAndDrift } from "./ml/hedge-drift";
+import { computeScientificKellySizing } from "./ml/position-sizer";
 
 export type {
   BanditArmId,
   BanditArmStats,
+  DriftMonitorSummary,
+  ExpectedReturnPrediction,
+  HedgeEnsembleSummary,
+  KellySizingInput,
+  KellySizingResult,
   MlFeatureVector,
   MlTriClassProbs,
   OnlineMlModelSummary,
@@ -34,11 +45,11 @@ export { computeDirectionalClass, vectorizeFeatures } from "./ml/features";
 export { evaluateMaturedMlExperiences, recordMlExperience } from "./ml/experience-repo";
 
 /**
- * Facade (<= 200 lines): trains the 3-class Softmax-Ridge Online ML model with:
- * - Rolling window of the 600 MOST RECENT evaluated experiences
- * - Purged chronological walk-forward split + causal out-of-fold Temperature Scaling
- * - Anti-overfitting Promotion Gate (Brier Skill > +2%, ECE <= 22%, >= 8 distinct cycles)
- * - Discounted UCB1 Regime Bandit for continuous real-time policy adaptation
+ * Facade (<= 200 lines): Dual-Head Hedge-Ensemble Online ML v4:
+ * - Softmax-Ridge Dual-Speed Hedge Ensemble (Slow 14d + Fast 3d) + Page-Hinkley Regime Drift Detector
+ * - Huber-Ridge Expected Return Head E[r] net of round-trip costs + Block Standard Error
+ * - Timestamp-Grouped Purged Walk-Forward Split + Out-of-Fold Temperature Scaling
+ * - Sortino-Penalized Economic Utility Bandit UCB1 + Quarter-Kelly Volatility-Budgeted Sizer
  */
 export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary {
   const { totalRecorded, evalRows } = loadRecentEvaluatedExperiences(db, 600);
@@ -47,19 +58,37 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
   const samples = buildTrainingSamples(evalRows, nowMs);
   const { oosMetrics, promotionStatus, promotionReason } = evaluatePromotionGate(samples, nowMs);
 
-  const finalFit =
+  const l2Slow = promotionStatus === "ACTIVE" ? 4.0 : 8.5;
+  const l2Fast = promotionStatus === "ACTIVE" ? 3.0 : 7.0;
+  const dual =
     samples.length >= 8
-      ? fitSoftmaxRidge(samples, promotionStatus === "ACTIVE" ? 3.5 : 8.0, 70, 0.08)
-      : { W: PRIOR_W, B: PRIOR_B };
-  const finalT = samples.length >= 16 ? calibrateTemperature(samples, finalFit.W, finalFit.B) : 1.0;
+      ? fitHedgeEnsembleAndDrift(samples, l2Slow, l2Fast, nowMs)
+      : {
+          slow: { W: PRIOR_W, B: PRIOR_B },
+          fast: { W: PRIOR_W, B: PRIOR_B },
+          summary: { slowWeight: 0.65, fastWeight: 0.35, timestampBucketsEvaluated: 0 },
+          drift: {
+            status: "STABLE" as const,
+            pageHinkleyStat: 0,
+            threshold: 0.45,
+            riskDampener: 1.0,
+            detail: "Priors bayésiens actifs (échantillon initial < 8).",
+          },
+        };
 
+  const finalT = samples.length >= 16 ? calibrateTemperature(samples) : 1.0;
+  const returnHead = fitHuberReturnHead(samples, promotionStatus === "ACTIVE" ? 5.5 : 9.0, 65, 0.05);
+
+  const { slowWeight, fastWeight } = dual.summary;
   const featureWeights: Record<string, number> = {};
   const longWeights: Record<string, number> = {};
   const shortWeights: Record<string, number> = {};
   ML_FEATURE_KEYS.forEach((k: FeatureKey, idx: number) => {
-    longWeights[k] = Number(finalFit.W[CLASS_LONG][idx].toFixed(3));
-    shortWeights[k] = Number(finalFit.W[CLASS_SHORT][idx].toFixed(3));
-    featureWeights[k] = Number((finalFit.W[CLASS_LONG][idx] - finalFit.W[CLASS_SHORT][idx]).toFixed(3));
+    const wLong = slowWeight * dual.slow.W[CLASS_LONG][idx] + fastWeight * dual.fast.W[CLASS_LONG][idx];
+    const wShort = slowWeight * dual.slow.W[CLASS_SHORT][idx] + fastWeight * dual.fast.W[CLASS_SHORT][idx];
+    longWeights[k] = Number(wLong.toFixed(3));
+    shortWeights[k] = Number(wShort.toFixed(3));
+    featureWeights[k] = Number((wLong - wShort).toFixed(3));
   });
 
   const actionEvaluated = evalRows.filter((r) => r.outcome_label !== null);
@@ -68,22 +97,33 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
 
   const predictProbs = (f: MlFeatureVector): MlTriClassProbs => {
     const x = vectorizeFeatures(f);
+    const pSlow = predictWithParams(x, dual.slow.W, dual.slow.B, finalT);
+    const pFast = predictWithParams(x, dual.fast.W, dual.fast.B, finalT);
+    const rawLong = slowWeight * pSlow.pLong + fastWeight * pFast.pLong;
+    const rawFlat = slowWeight * pSlow.pFlat + fastWeight * pFast.pFlat;
+    const rawShort = Math.max(0, 1 - rawLong - rawFlat);
+
     if (promotionStatus === "SHADOW") {
       const pPrior = predictWithParams(x, PRIOR_W, PRIOR_B, 1.0);
-      const pFit = predictWithParams(x, finalFit.W, finalFit.B, finalT);
-      const pLong = Number((0.75 * pPrior.pLong + 0.25 * pFit.pLong).toFixed(4));
-      const pFlat = Number((0.75 * pPrior.pFlat + 0.25 * pFit.pFlat).toFixed(4));
+      const pLong = Number((0.75 * pPrior.pLong + 0.25 * rawLong).toFixed(4));
+      const pFlat = Number((0.75 * pPrior.pFlat + 0.25 * rawFlat).toFixed(4));
       const pShort = Number(Math.max(0, 1 - pLong - pFlat).toFixed(4));
       return {
-        pLong,
-        pFlat,
-        pShort,
+        pLong, pFlat, pShort,
         edgeLong: Number((pLong - pShort).toFixed(4)),
         edgeShort: Number((pShort - pLong).toFixed(4)),
         entropy: computeNormalizedEntropy(pLong, pFlat, pShort),
       };
     }
-    return predictWithParams(x, finalFit.W, finalFit.B, finalT);
+    const pLong = Number(rawLong.toFixed(4));
+    const pFlat = Number(rawFlat.toFixed(4));
+    const pShort = Number(rawShort.toFixed(4));
+    return {
+      pLong, pFlat, pShort,
+      edgeLong: Number((pLong - pShort).toFixed(4)),
+      edgeShort: Number((pShort - pLong).toFixed(4)),
+      entropy: computeNormalizedEntropy(pLong, pFlat, pShort),
+    };
   };
 
   const predictWinProb = (f: MlFeatureVector, side: "LONG" | "SHORT" = "LONG"): number => {
@@ -91,16 +131,29 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     return side === "SHORT" ? p.pShort : p.pLong;
   };
 
+  const predictExpectedReturn = (f: MlFeatureVector, side: "LONG" | "SHORT" = "LONG"): ExpectedReturnPrediction =>
+    predictExpectedReturnFromHead(vectorizeFeatures(f), returnHead, side);
+
   const computeSizingMultiplier = (f: MlFeatureVector, side: "LONG" | "SHORT"): number => {
     if (promotionStatus !== "ACTIVE") return 1.0;
     const p = predictProbs(f);
     const edge = side === "SHORT" ? p.edgeShort : p.edgeLong;
     const base = edge <= -0.15 ? 0.55 : edge < 0.05 ? 0.85 : edge >= 0.25 ? 1.25 : edge >= 0.12 ? 1.1 : 1.0;
-    return Number(Math.max(0.55, Math.min(1.25, base * bandit.sizingTilt)).toFixed(3));
+    return Number(Math.max(0.5, Math.min(1.25, base * bandit.sizingTilt * dual.drift.riskDampener)).toFixed(3));
   };
 
+  const computeKellySizing = (input: KellySizingInput): KellySizingResult =>
+    computeScientificKellySizing({
+      input,
+      promotionStatus,
+      probs: predictProbs(input.features),
+      expRet: predictExpectedReturn(input.features, input.side),
+      bandit,
+      drift: dual.drift,
+    });
+
   return {
-    modelVersion: "Softmax-Ridge-TempCal-Bandit-v3",
+    modelVersion: "DualHead-Hedge-Kelly-Bandit-v4",
     promotionStatus,
     promotionReason,
     trainedSamples: samples.length,
@@ -111,6 +164,8 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     mistakesCount: mistakes.length,
     oosMetrics,
     bandit,
+    ensemble: dual.summary,
+    drift: dual.drift,
     featureWeights,
     longWeights,
     shortWeights,
@@ -125,6 +180,8 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     })),
     predictProbs,
     predictWinProb,
+    predictExpectedReturn,
     computeSizingMultiplier,
+    computeKellySizing,
   };
 }

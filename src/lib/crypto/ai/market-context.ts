@@ -122,6 +122,8 @@ export function createCanonicalMlFeatureResolver(params: {
         ? computeCryptoScienceSnapshot({ assetKey: sig.assetKey, symbol: sig.symbol, bars: dailyBars })
         : null;
 
+    const emaSign = sig.aboveEma50_4h ? 1 : -1;
+    const vwapSign = sig.aboveVwap15m ? 1 : -1;
     const vec: MlFeatureVector = {
       rvol1h: sig.rvol1h,
       atr4hPct: sig.atr4hPct,
@@ -138,6 +140,11 @@ export function createCanonicalMlFeatureResolver(params: {
       kalmanVelPct: snap?.kalman.value.velocityDailyPct ?? 0,
       hurst: snap?.hurst.value.hurst ?? 0.5,
       fearGreed: params.currentFearGreed,
+      relStrengthBtcPct: Number((sig.change24hPct - params.btcChange24hPct).toFixed(2)),
+      takerBuyPressure: sig.takerBuyPressure ?? 0,
+      trendRegimeInteraction: Number(
+        Math.max(-2, Math.min(2, ((emaSign + vwapSign) / 2) * (params.btcChange24hPct / 5))).toFixed(3)
+      ),
     };
     cache.set(key, vec);
     return vec;

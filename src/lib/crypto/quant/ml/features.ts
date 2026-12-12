@@ -9,11 +9,11 @@ import {
   NUM_FEATURES,
 } from "./types";
 
-// Empirically grounded Bayesian priors for [LONG, FLAT, SHORT]
+// Empirically grounded Bayesian priors for [LONG, FLAT, SHORT] across 17 canonical + V2 features
 export const PRIOR_W: [number[], number[], number[]] = [
-  [0.35, 0.05, 0.55, -0.5, 0.45, 0.35, 0.1, 0.3, -0.35, 0.2, 0.35, 0.3, 0.15, 0.1],
-  [-0.25, -0.2, -0.35, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0, -0.15, 0.0, 0.0, -0.15, 0.0],
-  [0.3, 0.1, -0.5, 0.55, -0.45, -0.35, -0.15, -0.3, 0.25, 0.1, -0.35, -0.3, 0.1, -0.1],
+  [0.35, 0.05, 0.55, -0.5, 0.45, 0.35, 0.1, 0.3, -0.35, 0.2, 0.35, 0.3, 0.15, 0.1, 0.3, 0.25, 0.25],
+  [-0.25, -0.2, -0.35, -0.35, 0.0, 0.0, 0.0, 0.0, 0.0, -0.15, 0.0, 0.0, -0.15, 0.0, 0.0, 0.0, 0.0],
+  [0.3, 0.1, -0.5, 0.55, -0.45, -0.35, -0.15, -0.3, 0.25, 0.1, -0.35, -0.3, 0.1, -0.1, -0.3, -0.25, -0.25],
 ];
 
 export const PRIOR_B: [number, number, number] = [-0.15, 0.25, -0.15];
@@ -28,7 +28,8 @@ export function clip(v: number, lo: number, hi: number): number {
 }
 
 /**
- * Robust winsorized feature vectorization (strictly finite, bounded in ~[-2, +2]).
+ * Robust winsorized feature vectorization (17 features, strictly finite, bounded in ~[-2, +2]).
+ * 100% backward compatible with V1 Neon JSON rows (V2 fields default cleanly to 0 or derived interaction).
  */
 export function vectorizeFeatures(f: MlFeatureVector): number[] {
   const rvol = clip(safeNum(f.rvol1h, 1.0), 0, 5) / 2 - 0.5;
@@ -46,7 +47,14 @@ export function vectorizeFeatures(f: MlFeatureVector): number[] {
   const kalman = clip(safeNum(f.kalmanVelPct, 0), -5, 5) / 2;
   const hurst = (clip(safeNum(f.hurst, 0.5), 0.1, 0.9) - 0.5) * 4;
   const fg = (clip(safeNum(f.fearGreed, 50), 0, 100) - 50) / 30;
-  return [rvol, atr, brkUp, brkDn, ema50, vwap, rsi, ob, funding, disp, btc, kalman, hurst, fg];
+  // V2 alpha & microstructure features (fully backward compatible with V1 rows)
+  const relBtc = f.relStrengthBtcPct === undefined ? 0 : clip(safeNum(f.relStrengthBtcPct, 0), -12, 12) / 4;
+  const takerFlow = f.takerBuyPressure === undefined ? 0 : clip(safeNum(f.takerBuyPressure, 0), -1, 1);
+  const derivedInter = clip(((ema50 + vwap) / 2) * btc, -2, 2);
+  const inter =
+    f.trendRegimeInteraction === undefined ? derivedInter : clip(safeNum(f.trendRegimeInteraction, derivedInter), -2, 2);
+
+  return [rvol, atr, brkUp, brkDn, ema50, vwap, rsi, ob, funding, disp, btc, kalman, hurst, fg, relBtc, takerFlow, inter];
 }
 
 export function softmax3(logits: [number, number, number]): [number, number, number] {

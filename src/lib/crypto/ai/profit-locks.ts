@@ -4,8 +4,10 @@ import { executePaperOrder, getPaperPortfolioProjection } from "../execution/pap
 import { IntradayBreakoutSignal } from "../execution/live-autopilot";
 
 /**
- * Mechanical Profit-Locking Ratchet & Stop-Breach Protection (LONG + SHORT).
- * Single Responsibility: protects open positions before AI decisions run.
+ * Dynamic R-Unit Profit-Locking & Monotonic ATR Trailing Stops (LONG + SHORT).
+ * Replaces fixed +12%/+25% thresholds with risk-unit (R) triggers so intraday +4%..+9% winners
+ * are protected immediately at cost-covered breakeven (+1R) and ratcheted via ATR trailing (+1.8R / +3R).
+ * Invariant: stops are STRICTLY MONOTONIC (they NEVER loosen to increase risk).
  */
 export function applyMechanicalProfitLocks(params: {
   db: Database.Database;
@@ -21,17 +23,26 @@ export function applyMechanicalProfitLocks(params: {
   for (const pos of proj.positions) {
     const sig = sigBySym.get(pos.symbol.toUpperCase());
     const liveP = sig?.priceUsd ?? pos.lastPriceUsd;
-    const isShort = pos.direction === "SHORT";
-    const gainPct =
-      pos.avgEntryPriceUsd > 0
-        ? isShort
-          ? ((pos.avgEntryPriceUsd - liveP) / pos.avgEntryPriceUsd) * 100
-          : ((liveP - pos.avgEntryPriceUsd) / pos.avgEntryPriceUsd) * 100
-        : 0;
+    const entry = pos.avgEntryPriceUsd;
+    if (entry <= 0 || liveP <= 0) continue;
 
+    const isShort = pos.direction === "SHORT";
+    const atrFrac = Math.max(0.015, (sig?.atr4hPct ?? 3.0) / 100);
+    const atrAbs = liveP * atrFrac;
     let lockedStop = pos.stopLossUsd ?? 0;
-    const updateStop = (val: number, note: string) => {
-      lockedStop = Number(val.toPrecision(6));
+
+    // Risk unit R = max(initial stop distance, 2.5% of entry, 1.4x ATR)
+    const fallbackDist = Math.max(entry * 0.025, entry * atrFrac * 1.4);
+    const stopDist = lockedStop > 0 ? Math.abs(entry - lockedStop) : fallbackDist;
+    const unitR = Math.max(entry * 0.022, Math.min(entry * 0.12, stopDist > entry * 0.01 ? stopDist : fallbackDist));
+    const profitAbs = isShort ? entry - liveP : liveP - entry;
+    const rMultiple = profitAbs / unitR;
+
+    const updateMonotonicStop = (candidate: number, note: string) => {
+      const clean = Number(candidate.toPrecision(6));
+      const improved = isShort ? lockedStop === 0 || clean < lockedStop : clean > lockedStop;
+      if (!improved || clean <= 0) return;
+      lockedStop = clean;
       withCryptoTransaction(db, () => {
         db.prepare("UPDATE paper_positions SET stop_loss_usd = ?, updated_at = ? WHERE asset_key = ?").run(
           lockedStop,
@@ -43,16 +54,26 @@ export function applyMechanicalProfitLocks(params: {
     };
 
     if (!isShort) {
-      if (gainPct >= 25 && pos.avgEntryPriceUsd * 1.15 > lockedStop) {
-        updateStop(pos.avgEntryPriceUsd * 1.15, `[Profit-Lock LONG +25%] Stop ${pos.symbol} verrouillé à +15 %.`);
-      } else if (gainPct >= 12 && pos.avgEntryPriceUsd * 1.01 > lockedStop) {
-        updateStop(pos.avgEntryPriceUsd * 1.01, `[Breakeven LONG +12%] Stop ${pos.symbol} remonté au breakeven.`);
+      if (rMultiple >= 3.0) {
+        const trail = Math.max(entry + 2.0 * unitR, liveP - 1.1 * atrAbs);
+        updateMonotonicStop(trail, `[Runner LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2R / 1.1×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 1.8) {
+        const trail = Math.max(entry + 0.9 * unitR, liveP - 1.5 * atrAbs);
+        updateMonotonicStop(trail, `[Profit-Lock LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.9R / 1.5×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 1.0) {
+        const be = entry * 1.004; // covers round-trip fees + slippage
+        updateMonotonicStop(be, `[Breakeven+Frais LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} sécurisé au breakeven (${be.toPrecision(5)} $).`);
       }
     } else {
-      if (gainPct >= 20 && (lockedStop === 0 || pos.avgEntryPriceUsd * 0.88 < lockedStop)) {
-        updateStop(pos.avgEntryPriceUsd * 0.88, `[Profit-Lock SHORT +20%] Stop ${pos.symbol} verrouillé à +12 %.`);
-      } else if (gainPct >= 10 && (lockedStop === 0 || pos.avgEntryPriceUsd * 0.99 < lockedStop)) {
-        updateStop(pos.avgEntryPriceUsd * 0.99, `[Breakeven SHORT +10%] Stop ${pos.symbol} abaissé au breakeven.`);
+      if (rMultiple >= 3.0) {
+        const trail = Math.min(entry - 2.0 * unitR, liveP + 1.1 * atrAbs);
+        updateMonotonicStop(trail, `[Runner SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2R / 1.1×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 1.8) {
+        const trail = Math.min(entry - 0.9 * unitR, liveP + 1.5 * atrAbs);
+        updateMonotonicStop(trail, `[Profit-Lock SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.9R / 1.5×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 1.0) {
+        const be = entry * 0.996; // covers round-trip fees + slippage
+        updateMonotonicStop(be, `[Breakeven+Frais SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} sécurisé au breakeven (${be.toPrecision(5)} $).`);
       }
     }
 
@@ -69,7 +90,7 @@ export function applyMechanicalProfitLocks(params: {
           currentPriceUsd: liveP,
           regime,
           riskProfile: "CONVEXITY",
-          rationale: `[Protection Mécanique] Stop Suiveur 4h ${pos.direction} touché (${lockedStop} $).`,
+          rationale: `[Protection R-Unit] Stop monotone ${pos.direction} touché (${lockedStop} $).`,
         });
         ordersExecuted++;
         actionsExecuted.push(res.message);

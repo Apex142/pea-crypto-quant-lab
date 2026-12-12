@@ -106,6 +106,8 @@ export function serializeMlSummary(ml: OnlineMlModelSummary) {
     promotionReason: ml.promotionReason,
     oosMetrics: ml.oosMetrics,
     bandit: ml.bandit ?? null,
+    ensemble: ml.ensemble ?? null,
+    drift: ml.drift ?? null,
     trainedSamples: ml.trainedSamples,
     totalRecorded: ml.totalRecorded,
     liveAccuracyPct: ml.liveAccuracyPct,

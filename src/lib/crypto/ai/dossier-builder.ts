@@ -142,6 +142,9 @@ export function buildOptimizedAiDossier(params: {
           status: params.mlModel.promotionStatus,
           brierSkillOos: params.mlModel.oosMetrics.brierSkillScore,
           eceOos: params.mlModel.oosMetrics.eceOos,
+          returnMaeOosPct: params.mlModel.oosMetrics.returnMaeOosPct ?? null,
+          ensemble: params.mlModel.ensemble ?? null,
+          drift: params.mlModel.drift ?? null,
           bandit: params.mlModel.bandit ?? null,
           recentMistakesToAvoid: params.mlModel.recentMistakes.slice(0, 4).map((m) => m.lesson),
         }

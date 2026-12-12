@@ -7,9 +7,9 @@ import { AutonomousDecisionOutput, OrderBookMicro } from "./brains/types";
 export { applyMechanicalProfitLocks } from "./profit-locks";
 
 /**
- * Chain of Responsibility Risk Guards for AI Decisions (applies to Gemini, Codex, AND Quant):
+ * Chain of Responsibility Risk Guards (Gemini, Codex, AND Quant):
  * - Risk-reducing exits (SELL/COVER) ALWAYS bypass cooldown
- * - Opening orders (BUY/SHORT) pass Cooldown -> SlotLimit -> Trend/Capitulation -> Anti-Repeat ML/Bandit Guards -> Sizing
+ * - Opening orders pass Cooldown -> SlotLimit -> Trend -> Anti-Squeeze/Bandit/ML E[r] Vetoes -> Quarter-Kelly Sizer
  */
 export function executeValidatedDecisions(params: {
   db: Database.Database;
@@ -88,16 +88,21 @@ export function executeValidatedDecisions(params: {
         continue;
       }
       const feat = getFeatures(sig);
-      if (mlModel.promotionStatus === "ACTIVE" && mlModel.predictProbs(feat).edgeShort <= -0.18) {
-        actionsExecuted.push(`[Garde ML Actif] SHORT ${sym} bloqué : modèle OOS validé prédit un rebond.`);
+      const expRet = mlModel.predictExpectedReturn(feat, "SHORT");
+      if (mlModel.promotionStatus === "ACTIVE" && (mlModel.predictProbs(feat).edgeShort <= -0.18 || expRet.expectedNetReturnPct <= -0.35)) {
+        actionsExecuted.push(`[Garde ML Actif] SHORT ${sym} bloqué (E[r] net ${expRet.expectedNetReturnPct >= 0 ? "+" : ""}${expRet.expectedNetReturnPct}%).`);
         continue;
       }
-      const targetPct = Math.min(35, Math.max(15, dec.allocation_pct)) / 100;
-      const mlMult = mlModel.computeSizingMultiplier(feat, "SHORT");
-      const rawNotional = Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * targetPct * mlMult);
-      const riskFrac = Math.max(0.03, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd);
-      const notional = Math.floor(Math.min(rawNotional, (liveProj.totalEquityUsd * 0.034) / riskFrac) * 100) / 100;
-      if (notional >= 10 && liveProj.cashUsd >= notional) {
+      const sizing = mlModel.computeKellySizing({
+        features: feat,
+        side: "SHORT",
+        equityUsd: liveProj.totalEquityUsd,
+        cashUsd: liveProj.cashUsd,
+        currentGrossExposureUsd: liveProj.positionsValueUsd,
+        requestedAllocPct: Math.min(34, Math.max(15, dec.allocation_pct)),
+        stopDistanceFrac: Math.max(0.025, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd),
+      });
+      if (sizing.notionalUsd >= 10 && liveProj.cashUsd >= sizing.notionalUsd) {
         try {
           const res = executePaperOrder(db, {
             clientRequestId: `AI_SHORT_${sym}_${Date.now()}`,
@@ -105,12 +110,12 @@ export function executeValidatedDecisions(params: {
             symbol: sig.symbol,
             side: "SHORT",
             orderType: "MARKET",
-            notionalUsd: notional,
+            notionalUsd: sizing.notionalUsd,
             currentPriceUsd: sig.priceUsd,
             stopLossUsd: sig.chandelierShortStop4h,
             regime: aiOut.regime_assessment,
             riskProfile: "CONVEXITY",
-            rationale: `[IA ${brainUsed} • SHORT conv ${dec.conviction_0_100}%] ${dec.quant_reason}`.slice(0, 480),
+            rationale: `[IA ${brainUsed} • SHORT ${sizing.reason}] ${dec.quant_reason}`.slice(0, 480),
           });
           ordersExecuted++;
           actionsExecuted.push(res.message);
@@ -125,13 +130,23 @@ export function executeValidatedDecisions(params: {
         actionsExecuted.push(`[Garde-Fou Quant] Achat ${sym} bloqué (sous EMA50 4h et hors Capitulation Extrême).`);
         continue;
       }
-      const maxAlloc = isCapitulation && !sig.aboveEma50_4h ? 22 : 38;
-      const targetPct = Math.min(maxAlloc, Math.max(15, dec.allocation_pct)) / 100;
-      const mlMult = mlModel.computeSizingMultiplier(getFeatures(sig), "LONG");
-      const rawNotional = Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * targetPct * mlMult);
-      const riskFrac = Math.max(0.03, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
-      const notional = Math.floor(Math.min(rawNotional, (liveProj.totalEquityUsd * 0.034) / riskFrac) * 100) / 100;
-      if (notional >= 10 && liveProj.cashUsd >= notional) {
+      const feat = getFeatures(sig);
+      const expRet = mlModel.predictExpectedReturn(feat, "LONG");
+      if (mlModel.promotionStatus === "ACTIVE" && expRet.expectedNetReturnPct <= -0.45 && !isCapitulation) {
+        actionsExecuted.push(`[Garde ML Actif] Achat ${sym} bloqué : espérance nette E[r] ${expRet.expectedNetReturnPct}%.`);
+        continue;
+      }
+      const maxAlloc = isCapitulation && !sig.aboveEma50_4h ? 22 : 34;
+      const sizing = mlModel.computeKellySizing({
+        features: feat,
+        side: "LONG",
+        equityUsd: liveProj.totalEquityUsd,
+        cashUsd: liveProj.cashUsd,
+        currentGrossExposureUsd: liveProj.positionsValueUsd,
+        requestedAllocPct: Math.min(maxAlloc, Math.max(15, dec.allocation_pct)),
+        stopDistanceFrac: Math.max(0.025, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd),
+      });
+      if (sizing.notionalUsd >= 10 && liveProj.cashUsd >= sizing.notionalUsd) {
         try {
           const res = executePaperOrder(db, {
             clientRequestId: `AI_BUY_${sym}_${Date.now()}`,
@@ -139,12 +154,12 @@ export function executeValidatedDecisions(params: {
             symbol: sig.symbol,
             side: "BUY",
             orderType: "MARKET",
-            notionalUsd: notional,
+            notionalUsd: sizing.notionalUsd,
             currentPriceUsd: sig.priceUsd,
             stopLossUsd: sig.chandelierStop4h,
             regime: aiOut.regime_assessment,
             riskProfile: "CONVEXITY",
-            rationale: `[IA ${brainUsed} • conv ${dec.conviction_0_100}%] ${dec.quant_reason}`.slice(0, 480),
+            rationale: `[IA ${brainUsed} • LONG ${sizing.reason}] ${dec.quant_reason}`.slice(0, 480),
           });
           ordersExecuted++;
           actionsExecuted.push(res.message);

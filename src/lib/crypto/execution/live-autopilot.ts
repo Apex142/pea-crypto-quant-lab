@@ -32,6 +32,7 @@ export interface IntradayBreakoutSignal {
   chandelierShortStop4h: number; // Short trailing stop (above price)
   explosiveScore: number; // 0..100 Long momentum/breakout score
   shortScore: number; // 0..100 Short breakdown score
+  takerBuyPressure?: number; // Aggressive taker buy flow in [-1, +1] from 1h klines
   action: "BUY_BREAKOUT" | "SHORT_BREAKDOWN" | "HOLD_STRONG" | "WATCH" | "AVOID";
   reason: string;
 }
@@ -237,12 +238,17 @@ async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<IntradayBre
   const chandelierStop4h = Math.max(q.priceUsd * 0.78, Math.min(q.priceUsd * 0.96, highest22 - 2.6 * atr));
   const chandelierShortStop4h = Math.min(q.priceUsd * 1.22, Math.max(q.priceUsd * 1.04, lowest22 + 2.6 * atr));
 
-  // 1h Relative Volume (last closed 1h bar vs previous 20h avg)
+  // 1h Relative Volume + Aggressive Taker Buy Flow (2 * takerBuyQuoteVol / quoteVol - 1 in [-1, +1])
   const vols1 = k1.map((c) => Number(c[5]));
   const lastVol1 = vols1[vols1.length - 2] ?? vols1[vols1.length - 1] ?? 0;
   const avgVol20 =
     vols1.slice(-22, -2).reduce((a, b) => a + b, 0) / Math.max(1, vols1.slice(-22, -2).length);
   const rvol1h = avgVol20 > 0 ? lastVol1 / avgVol20 : 1;
+  const recent1h = k1.slice(-3);
+  const qVolSum = recent1h.reduce((s, c) => s + Number(c[7] ?? 0), 0);
+  const takerBuyQVolSum = recent1h.reduce((s, c) => s + Number(c[10] ?? 0), 0);
+  const takerBuyPressure =
+    qVolSum > 0 ? Number(Math.max(-1, Math.min(1, (2 * takerBuyQVolSum) / qVolSum - 1)).toFixed(3)) : 0;
 
   const aboveEma50_4h = q.priceUsd > ema50;
   const breakout4h = q.priceUsd >= donchianHigh20 * 0.995;
@@ -318,6 +324,7 @@ async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<IntradayBre
     chandelierShortStop4h: Number(chandelierShortStop4h.toPrecision(6)),
     explosiveScore: score,
     shortScore,
+    takerBuyPressure,
     action,
     reason,
   };

@@ -8,6 +8,7 @@ import {
 import { EvaluatedExperienceRow } from "./experience-repo";
 import { computeDirectionalClass, vectorizeFeatures } from "./features";
 import { calibrateTemperature, evaluateOosMetrics, fitSoftmaxRidge } from "./softmax-ridge";
+import { evaluateReturnHeadOos, fitHuberReturnHead } from "./return-head";
 
 export function buildTrainingSamples(evalRows: EvaluatedExperienceRow[], nowMs = Date.now()): TrainingSample[] {
   const samples: TrainingSample[] = [];
@@ -23,6 +24,7 @@ export function buildTrainingSamples(evalRows: EvaluatedExperienceRow[], nowMs =
       samples.push({
         x: vectorizeFeatures(feat),
         yClass: computeDirectionalClass(r.realized_return_pct),
+        realizedReturnPct: Number.isFinite(r.realized_return_pct) ? r.realized_return_pct : 0,
         tsMs: safeTs,
         evaluatedAtMs: safeEvalMs,
         weight: Math.max(0.05, decayWeight),
@@ -35,7 +37,8 @@ export function buildTrainingSamples(evalRows: EvaluatedExperienceRow[], nowMs =
 }
 
 /**
- * Purged Chronological Walk-Forward Evaluation + Anti-Overfitting Promotion Gate.
+ * Timestamp-Grouped Purged Chronological Walk-Forward Evaluation + Anti-Overfitting Promotion Gate.
+ * Guarantees all cryptos from the same 5-min decision timestamp stay in the SAME fold (zero cross-sectional leakage!).
  */
 export function evaluatePromotionGate(
   samples: TrainingSample[],
@@ -45,7 +48,18 @@ export function evaluatePromotionGate(
   promotionStatus: "SHADOW" | "ACTIVE";
   promotionReason: string;
 } {
-  const distinctTimeBuckets = new Set(samples.map((s) => Math.floor(s.tsMs / (5 * 60_000)))).size;
+  const bucketMap = new Map<number, TrainingSample[]>();
+  for (const s of samples) {
+    const b = Math.floor(s.tsMs / (5 * 60_000));
+    const arr = bucketMap.get(b) ?? [];
+    arr.push(s);
+    bucketMap.set(b, arr);
+  }
+  const orderedBuckets = Array.from(bucketMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map((x) => x[1]);
+  const distinctTimeBuckets = orderedBuckets.length;
+
   let oosMetrics: OnlineMlOosMetrics = {
     oosSamples: 0,
     purgedCount: 0,
@@ -56,14 +70,16 @@ export function evaluatePromotionGate(
     eceOos: null,
     directionalAccuracyOosPct: null,
     calibratedTemperature: 1.0,
+    returnMaeOosPct: null,
+    returnHitRateOosPct: null,
   };
 
   let calibratedT = 1.0;
-  if (samples.length >= 16) {
-    const splitIdx = Math.floor(samples.length * 0.7);
-    const oosSlice = samples.slice(splitIdx);
+  if (samples.length >= 16 && orderedBuckets.length >= 4) {
+    const splitBucketIdx = Math.max(2, Math.floor(orderedBuckets.length * 0.7));
+    const rawTrainSlice = orderedBuckets.slice(0, splitBucketIdx).flat();
+    const oosSlice = orderedBuckets.slice(splitBucketIdx).flat();
     const oosStartTs = oosSlice[0]?.tsMs ?? nowMs;
-    const rawTrainSlice = samples.slice(0, splitIdx);
     const purgedTrainSlice = rawTrainSlice.filter(
       (s) => Math.max(s.tsMs + EMBARGO_MS, s.evaluatedAtMs) <= oosStartTs
     );
@@ -78,7 +94,14 @@ export function evaluatePromotionGate(
       const oosModel = fitSoftmaxRidge(purgedTrainSlice, 4.0, 70, 0.08);
       calibratedT = calibrateTemperature(purgedTrainSlice, oosModel.W, oosModel.B);
       const evalRes = evaluateOosMetrics(oosSlice, oosModel.W, oosModel.B, priorProbs, calibratedT);
-      oosMetrics = { ...evalRes, purgedCount };
+      const retHeadOos = fitHuberReturnHead(purgedTrainSlice, 6.0, 60, 0.05);
+      const retEval = evaluateReturnHeadOos(oosSlice, retHeadOos);
+      oosMetrics = {
+        ...evalRes,
+        purgedCount,
+        returnMaeOosPct: retEval.maePct,
+        returnHitRateOosPct: retEval.hitRatePct,
+      };
     } else {
       oosMetrics.purgedCount = purgedCount;
     }
@@ -101,7 +124,11 @@ export function evaluatePromotionGate(
   ) {
     if (oosMetrics.brierSkillScore > minSkill && (oosMetrics.eceOos ?? 1) <= maxEce) {
       promotionStatus = "ACTIVE";
-      promotionReason = `ML PROMU ACTIF : Brier Skill OOS +${(oosMetrics.brierSkillScore * 100).toFixed(1)} % vs baseline (ECE ${((oosMetrics.eceOos ?? 0) * 100).toFixed(1)} %, T=${calibratedT.toFixed(2)}, ${oosMetrics.oosSamples} pts OOS purgés).`;
+      const retNote =
+        oosMetrics.returnMaeOosPct !== null && oosMetrics.returnMaeOosPct !== undefined
+          ? `, MAE E[r] ${oosMetrics.returnMaeOosPct.toFixed(2)}%`
+          : "";
+      promotionReason = `ML PROMU ACTIF : Brier Skill OOS +${(oosMetrics.brierSkillScore * 100).toFixed(1)} % (ECE ${((oosMetrics.eceOos ?? 0) * 100).toFixed(1)} %, T=${calibratedT.toFixed(2)}${retNote}, ${oosMetrics.oosSamples} pts OOS purgés).`;
     } else {
       promotionStatus = "SHADOW";
       promotionReason = `Mode SHADOW (garde anti-surapprentissage) : Brier Skill OOS ${(oosMetrics.brierSkillScore * 100).toFixed(1)} % (seuil > +2 %) ou ECE trop élevée — priors conservés.`;
