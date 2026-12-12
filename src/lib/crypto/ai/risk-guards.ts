@@ -6,6 +6,7 @@ import { checkSectorDiversification, passesTurnoverHysteresis } from "../quant/p
 import { assessPreTradeExecutionCost } from "../quant/execution-cost-guard";
 import { computePortfolioRiskBudget } from "../quant/portfolio-risk-budget";
 import { recordShadowBlockedExperience } from "../quant/ml/counterfactual-tracker";
+import { NewsShockAssessment } from "../news/shock-detector";
 import { AutonomousDecisionOutput, OrderBookMicro } from "./brains/types";
 
 export { applyMechanicalProfitLocks } from "./profit-locks";
@@ -13,8 +14,7 @@ export { applyMechanicalProfitLocks } from "./profit-locks";
 /**
  * Chain of Responsibility Risk Guards (Gemini, Codex, AND Quant):
  * - Exits (SELL/COVER) ALWAYS bypass cooldown & circuit breakers
- * - Openings pass Cooldown -> Slot -> Sector -> Execution Cost/Spread -> Portfolio Risk Budget g(D)*m_t -> Anti-Squeeze/Bandit/ML Vetoes -> Quarter/0.4-Kelly
- * - Every blocked trade logs a zero-risk Shadow Counterfactual so Bandit & ML keep learning for free!
+ * - Openings pass Cooldown -> Black-Swan Shock -> Chop Shield -> Sector -> Execution Cost -> Portfolio Risk g(D)*m_t*s_t -> ML/Bandit -> Kelly
  */
 export function executeValidatedDecisions(params: {
   db: Database.Database;
@@ -25,9 +25,10 @@ export function executeValidatedDecisions(params: {
   mlModel: OnlineMlModelSummary;
   currentFearGreed: number;
   btcChange24hPct?: number;
+  blackSwanShock?: NewsShockAssessment;
   getFeatures: (sig: IntradayBreakoutSignal) => MlFeatureVector;
 }): { actionsExecuted: string[]; ordersExecuted: number } {
-  const { db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed, getFeatures } = params;
+  const { db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed, blackSwanShock, getFeatures } = params;
   const btcChg = params.btcChange24hPct ?? 0;
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
@@ -69,20 +70,32 @@ export function executeValidatedDecisions(params: {
     if (recentOrd) { actionsExecuted.push(`[Cooldown 15m] ${dec.action} ${sym} ignoré pour éviter le sur-trading.`); continue; }
     if (liveProj.positions.length >= 3 || liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
 
+    const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
+
+    // F1 — Black-Swan News / Flash-Crash Shield (never chases into a sudden structural shock)
+    if (blackSwanShock && blackSwanShock.severity !== "NONE") {
+      const blocksThis =
+        blackSwanShock.severity === "CAUTION_PAUSE_ENTRIES" ||
+        (side === "LONG" && (blackSwanShock.marketWide || blackSwanShock.affectedSymbols.includes(sym)));
+      if (blocksThis) {
+        actionsExecuted.push(`${blackSwanShock.detail} (${dec.action} ${sym} bloqué).`);
+        continue;
+      }
+    }
+
     const secCheck = checkSectorDiversification(liveProj.positions, sym, 2);
     if (!secCheck.allowed) { actionsExecuted.push(secCheck.reason!); continue; }
 
-    const logBlock = (side: "LONG" | "SHORT", feat: MlFeatureVector, reason: string) => {
+    const logBlock = (s: "LONG" | "SHORT", feat: MlFeatureVector, reason: string) => {
       actionsExecuted.push(reason);
       if (sig) {
         recordShadowBlockedExperience(db, {
-          assetKey: sig.assetKey, symbol: sig.symbol, blockedSide: side, brainUsed,
-          entryPriceUsd: sig.priceUsd, features: feat, predictedProb: mlModel.predictWinProb(feat, side), guardReason: reason,
+          assetKey: sig.assetKey, symbol: sig.symbol, blockedSide: s, brainUsed,
+          entryPriceUsd: sig.priceUsd, features: feat, predictedProb: mlModel.predictWinProb(feat, s), guardReason: reason,
         });
       }
     };
 
-    const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
     const ob = orderBooks.get(sig?.binanceSymbol ?? "");
     const isCapitulation = side === "LONG" && currentFearGreed <= 15 && (ob?.bidAskImbalance ?? 0) >= 0.25 && dec.conviction_0_100 >= 70;
 
@@ -97,6 +110,11 @@ export function executeValidatedDecisions(params: {
     if (!sig) continue;
 
     const feat = getFeatures(sig);
+    // F2 — Choppiness & Kaufman Efficiency Ratio Shield (eliminates whipsaw fee bleed in pure chop)
+    if (sig.isChopShieldActive && !isCapitulation) {
+      logBlock(side, feat, `[Bouclier Chop] ${dec.action} ${sym} bloqué (CHOP=${sig.choppiness14}, ER=${sig.efficiencyRatio14}) — frais épargnés.`);
+      continue;
+    }
     const expRet = mlModel.predictExpectedReturn(feat, side);
     const probs = mlModel.predictProbs(feat);
 

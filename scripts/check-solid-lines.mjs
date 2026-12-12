@@ -15,9 +15,16 @@ const SOLID_FILES = [
   "src/lib/crypto/quant/convexity-accelerator.ts",
   "src/lib/crypto/quant/execution-cost-guard.ts",
   "src/lib/crypto/quant/portfolio-risk-budget.ts",
+  "src/lib/crypto/quant/regime-chop-filter.ts",
+  "src/lib/crypto/quant/tsmom-forecast.ts",
+  "src/lib/crypto/news/shock-detector.ts",
+  "src/lib/crypto/backtest/dsr-stats.ts",
+  "src/lib/crypto/backtest/nested-validator.ts",
   "src/lib/crypto/db/pg-pool.ts",
   "src/lib/crypto/db/cloud-sync.ts",
   "src/lib/crypto/execution/binance-scanner.ts",
+  "src/lib/crypto/execution/execution-realism.ts",
+  "src/lib/crypto/execution/fast-sentinel.ts",
   "src/lib/crypto/execution/tracker-30d.ts",
   "src/lib/crypto/execution/live-autopilot.ts",
   "src/components/crypto/LiveProfitCockpit.tsx",
@@ -25,6 +32,7 @@ const SOLID_FILES = [
   "src/app/api/crypto/autonomous/route.ts",
   "src/app/api/crypto/cron/route.ts",
   "src/app/api/crypto/chat/route.ts",
+  "src/app/api/crypto/validate/route.ts",
 ];
 
 function walk(dir) {

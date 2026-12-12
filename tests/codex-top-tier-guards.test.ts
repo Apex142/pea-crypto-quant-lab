@@ -91,8 +91,15 @@ describe("Codex Top-Tier Institutional Guards (Execution Cost & Portfolio Risk B
     expect(midDd.drawdownThrottle).toBeGreaterThan(0.35);
     expect(midDd.circuitBreakerActive).toBe(false);
 
-    const breaker = computePortfolioRiskBudget({
+    const recovery = computePortfolioRiskBudget({
       portfolio: makePort({ drawdownFromInitialPct: -15.4 }),
+      sigBySym: new Map(),
+    });
+    expect(recovery.drawdownThrottle).toBe(0.25);
+    expect(recovery.circuitBreakerActive).toBe(false);
+
+    const breaker = computePortfolioRiskBudget({
+      portfolio: makePort({ drawdownFromInitialPct: -28.5 }),
       sigBySym: new Map(),
     });
     expect(breaker.drawdownThrottle).toBe(0);

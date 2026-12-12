@@ -1,0 +1,160 @@
+"use client";
+
+import { useState } from "react";
+import { ShieldCheck, RefreshCw, AlertTriangle } from "lucide-react";
+
+interface ScenarioMetrics {
+  costMultiplier: number;
+  perSideCostPct: number;
+  totalReturnPct: number;
+  cagrPct: number;
+  maxDrawdownPct: number;
+  sharpeAnn: number;
+  sortinoAnn: number;
+  deflatedSharpeProb: number;
+  bootstrapDailyLcb95Pct: number;
+  tradesExecuted: number;
+  profitFactor: number;
+  passesInstitutionalGate: boolean;
+}
+
+interface ValidationReport {
+  assetsTested: string[];
+  startDate: string;
+  endDate: string;
+  totalDays: number;
+  horizons: number[];
+  benchmarkEqualWeightReturnPct: number;
+  benchmarkMaxDrawdownPct: number;
+  normal1x: ScenarioMetrics;
+  stressed2x: ScenarioMetrics;
+  leaveOneOutPositiveRatio: string;
+  leaveOneOut: Array<{ droppedAsset: string; stressed2xReturnPct: number; stressed2xSharpe: number }>;
+  verdict: "VALIDATED_EDGE_2X" | "MARGINAL_EDGE_1X_ONLY" | "NO_ROBUST_EDGE";
+}
+
+export function LiveBacktestValidatorCard() {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<ValidationReport | null>(null);
+  const [pfuPct, setPfuPct] = useState<number>(30);
+
+  async function runValidation() {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/crypto/validate", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || !data?.report) throw new Error(data?.error || `HTTP ${res.status}`);
+      setReport(data.report);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Erreur de validation historique");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const afterTax = (retPct: number) =>
+    retPct > 0 ? Number((retPct * (1 - pfuPct / 100)).toFixed(2)) : retPct;
+
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          <div>
+            <h3 className="text-sm font-semibold text-white">
+              Audit Scientifique 5,5 Ans Binance (Causal • 1× &amp; 2× Coûts • DSR • Leave-One-Out)
+            </h3>
+            <p className="text-xs text-slate-400">
+              TSMOM multi-vitesses [10/30/60j] + tampon Carver • Signal clôture t → Exécution ouverture t+1 • 0 biais futur
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="text-xs text-slate-400 flex items-center gap-1">
+            PFU
+            <select
+              value={pfuPct}
+              onChange={(e) => setPfuPct(Number(e.target.value))}
+              className="rounded bg-slate-800 border border-slate-700 px-1.5 py-1 text-xs text-slate-200"
+            >
+              <option value={0}>0% (brut)</option>
+              <option value={30}>30% (PFU FR)</option>
+              <option value={35}>35% (prudent)</option>
+            </select>
+          </label>
+          <button
+            onClick={runValidation}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-white transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            {loading ? "Calcul 2000j Binance..." : "Lancer Audit 5,5 Ans"}
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-2.5 text-xs text-rose-300 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" /> {error}
+        </div>
+      )}
+
+      {report && (
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="text-slate-400 mb-1">Benchmark Buy &amp; Hold ({report.assetsTested.length} cryptos)</div>
+              <div className={`text-lg font-bold ${report.benchmarkEqualWeightReturnPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {report.benchmarkEqualWeightReturnPct > 0 ? "+" : ""}{report.benchmarkEqualWeightReturnPct}%
+              </div>
+              <div className="text-slate-400 mt-1">
+                Max DD : <span className="text-rose-400 font-medium">{report.benchmarkMaxDrawdownPct}%</span> • {report.startDate} → {report.endDate} ({report.totalDays}j)
+              </div>
+            </div>
+
+            {[
+              { title: "Stratégie 1× Coûts (25 bps/sens)", m: report.normal1x },
+              { title: "Stress-Test 2× Coûts (50 bps/sens)", m: report.stressed2x },
+            ].map(({ title, m }) => (
+              <div key={title} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-slate-400 mb-1">{title}</div>
+                <div className={`text-lg font-bold ${m.totalReturnPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                  {m.totalReturnPct > 0 ? "+" : ""}{m.totalReturnPct}%{" "}
+                  <span className="text-xs font-normal text-slate-400">
+                    (CAGR {m.cagrPct}% • Net PFU {afterTax(m.totalReturnPct)}%)
+                  </span>
+                </div>
+                <div className="text-slate-300 mt-1">
+                  Max DD <span className="text-amber-300">{m.maxDrawdownPct}%</span> • Sharpe {m.sharpeAnn} • Sortino {m.sortinoAnn} • DSR {(m.deflatedSharpeProb * 100).toFixed(1)}%
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2">
+            <span className="text-slate-300">
+              Stabilité Leave-One-Coin-Out (2× coûts) :{" "}
+              <strong className="text-emerald-400">{report.leaveOneOutPositiveRatio} positifs</strong>
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {report.leaveOneOut.map((x) => (
+                <span
+                  key={x.droppedAsset}
+                  className={`px-2 py-0.5 rounded border ${
+                    x.stressed2xReturnPct > 0
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                  }`}
+                >
+                  -{x.droppedAsset}: {x.stressed2xReturnPct > 0 ? "+" : ""}{x.stressed2xReturnPct}%
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

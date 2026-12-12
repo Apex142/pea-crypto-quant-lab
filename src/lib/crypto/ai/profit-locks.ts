@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { withCryptoTransaction } from "../db/client";
 import { executePaperOrder, getPaperPortfolioProjection } from "../execution/paper-engine";
 import { IntradayBreakoutSignal } from "../execution/live-autopilot";
+import { estimateRealisticStopFill } from "../execution/execution-realism";
 
 /**
  * Dynamic R-Unit Profit-Locking & Monotonic ATR Trailing Stops (LONG + SHORT).
@@ -54,31 +55,37 @@ export function applyMechanicalProfitLocks(params: {
     };
 
     if (!isShort) {
-      if (rMultiple >= 3.5) {
-        const trail = Math.max(entry + 2.2 * unitR, liveP - 1.3 * atrAbs);
-        updateMonotonicStop(trail, `[Runner LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2.2R / 1.3×ATR) à ${trail.toPrecision(5)} $.`);
-      } else if (rMultiple >= 1.8) {
-        const trail = Math.max(entry + 0.85 * unitR, liveP - 1.8 * atrAbs);
-        updateMonotonicStop(trail, `[Profit-Lock LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.85R / 1.8×ATR) à ${trail.toPrecision(5)} $.`);
-      } else if (rMultiple >= 1.0) {
-        const be = entry * 1.004; // covers round-trip fees + slippage
+      if (rMultiple >= 4.0) {
+        const trail = Math.max(entry + 2.4 * unitR, liveP - 1.6 * atrAbs);
+        updateMonotonicStop(trail, `[Runner LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2.4R / 1.6×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 2.2) {
+        const trail = Math.max(entry + 0.9 * unitR, liveP - 2.2 * atrAbs);
+        updateMonotonicStop(trail, `[Profit-Lock LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.9R / 2.2×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 1.6) {
+        const be = entry * 1.005; // covers round-trip fees + slippage without clipping early retests
         updateMonotonicStop(be, `[Breakeven+Frais LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} sécurisé au breakeven (${be.toPrecision(5)} $).`);
       }
     } else {
-      if (rMultiple >= 3.5) {
-        const trail = Math.min(entry - 2.2 * unitR, liveP + 1.3 * atrAbs);
-        updateMonotonicStop(trail, `[Runner SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2.2R / 1.3×ATR) à ${trail.toPrecision(5)} $.`);
-      } else if (rMultiple >= 1.8) {
-        const trail = Math.min(entry - 0.85 * unitR, liveP + 1.8 * atrAbs);
-        updateMonotonicStop(trail, `[Profit-Lock SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.85R / 1.8×ATR) à ${trail.toPrecision(5)} $.`);
-      } else if (rMultiple >= 1.0) {
-        const be = entry * 0.996; // covers round-trip fees + slippage
+      if (rMultiple >= 4.0) {
+        const trail = Math.min(entry - 2.4 * unitR, liveP + 1.6 * atrAbs);
+        updateMonotonicStop(trail, `[Runner SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2.4R / 1.6×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 2.2) {
+        const trail = Math.min(entry - 0.9 * unitR, liveP + 2.2 * atrAbs);
+        updateMonotonicStop(trail, `[Profit-Lock SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+0.9R / 2.2×ATR) à ${trail.toPrecision(5)} $.`);
+      } else if (rMultiple >= 1.6) {
+        const be = entry * 0.995; // covers round-trip fees + slippage without clipping early retests
         updateMonotonicStop(be, `[Breakeven+Frais SHORT +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} sécurisé au breakeven (${be.toPrecision(5)} $).`);
       }
     }
 
     const stopBreached = lockedStop > 0 && (isShort ? liveP >= lockedStop : liveP <= lockedStop);
     if (stopBreached) {
+      const fill = estimateRealisticStopFill({
+        side: isShort ? "COVER" : "SELL",
+        decisionMidUsd: liveP,
+        stopPriceUsd: lockedStop,
+        quoteVolume24hUsd: sig?.quoteVolume24hUsd ?? 100_000_000,
+      });
       try {
         const res = executePaperOrder(db, {
           clientRequestId: `AI_MECH_STOP_${pos.symbol}_${Date.now()}`,
@@ -87,16 +94,14 @@ export function applyMechanicalProfitLocks(params: {
           side: isShort ? "COVER" : "SELL",
           orderType: "MARKET",
           notionalUsd: Math.max(10, pos.marketValueUsd * 1.15),
-          currentPriceUsd: liveP,
+          currentPriceUsd: fill.executablePriceUsd,
           regime,
           riskProfile: "CONVEXITY",
-          rationale: `[Protection R-Unit] Stop monotone ${pos.direction} touché (${lockedStop} $).`,
+          rationale: `[Protection R-Unit${fill.gapThroughStopApplied ? " • GAP" : ""}] Stop monotone ${pos.direction} (${lockedStop} $, IS=${fill.implementationShortfallBps} bps).`,
         });
         ordersExecuted++;
         actionsExecuted.push(res.message);
-      } catch {
-        // ignore transient execution error on closed position
-      }
+      } catch { /* ignore */ }
     }
   }
   return { actionsExecuted, ordersExecuted };

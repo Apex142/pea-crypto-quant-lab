@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { evaluateMaturedMlExperiences, trainOnlineMlModel } from "../quant/online-ml";
 import { rankAlphaCandidates } from "../quant/alpha-ranker";
 import { runConvexityAccelerator } from "../quant/convexity-accelerator";
+import { assessBlackSwanShock } from "../news/shock-detector";
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
 import {
   compute30DayOperationalTracker,
@@ -68,15 +69,20 @@ export async function runAutonomousAiTradingCycle(
   const actionsExecuted = [...mechLock.actionsExecuted];
   let ordersExecuted = mechLock.ordersExecuted;
 
+  // F1 — Deterministic Black-Swan News & 15m Rolling Flash-Crash Shield
+  const btcReturn15m = sigBySym.get("BTC")?.return15mPct ?? 0;
+  const assetReturns15m = new Map(mechScan.signals.map((s) => [s.symbol.toUpperCase(), s.return15mPct ?? 0]));
+  const blackSwanShock = assessBlackSwanShock({
+    db, btcReturn15mPct: btcReturn15m, assetReturns15m,
+    heldSymbols: getPaperPortfolioProjection(db).positions.map((p) => p.symbol),
+  });
+  if (blackSwanShock.severity !== "NONE") actionsExecuted.push(blackSwanShock.detail);
+
   // Dual-speed online learning: evaluate matured 60m labels & re-train Self-Tuning Dual-Head ML + Bandit
   const newlyEval = evaluateMaturedMlExperiences(db, 60);
   const mlModel = trainOnlineMlModel(db);
   if (newlyEval > 0) {
-    emit(
-      "ml_train",
-      `Online ML v5 + Bandit ré-entraînés : ${newlyEval} obs évaluées (${mlModel.promotionStatus}, bras ${mlModel.bandit?.recommendedArm ?? "AUTO"}).`,
-      63
-    );
+    emit("ml_train", `Online ML v5 + Bandit ré-entraînés : ${newlyEval} obs évaluées (${mlModel.promotionStatus}, bras ${mlModel.bandit?.recommendedArm ?? "AUTO"}).`, 63);
   }
 
   const fngRow = db
@@ -84,78 +90,40 @@ export async function runAutonomousAiTradingCycle(
     .get() as { value: number } | undefined;
   const currentFearGreed = fngRow?.value ?? 50;
   const getFeatures = createCanonicalMlFeatureResolver({
-    db,
-    orderBooks,
-    dispersionPct: mechScan.dispersionPct,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    currentFearGreed,
+    db, orderBooks, dispersionPct: mechScan.dispersionPct, btcChange24hPct: mechScan.btcChange24hPct, currentFearGreed,
   });
 
   // Cross-Sectional Alpha Ranking + Convexity Accelerator (winner pyramiding & dead-money rotation)
-  const rankedSignals = rankAlphaCandidates({
-    signals: mechScan.signals,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    mlModel,
-    getFeatures,
-  }).map((r) => r.signal);
+  const rankedSignals = rankAlphaCandidates({ signals: mechScan.signals, btcChange24hPct: mechScan.btcChange24hPct, mlModel, getFeatures }).map((r) => r.signal);
 
-  const convexRes = runConvexityAccelerator({
-    db,
-    regime: mechScan.regime,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    rankedSignals,
-    sigBySym,
-    mlModel,
-    getFeatures,
-  });
-  ordersExecuted += convexRes.ordersExecuted;
-  actionsExecuted.push(...convexRes.actionsExecuted);
+  if (blackSwanShock.severity === "NONE") {
+    const convexRes = runConvexityAccelerator({
+      db, regime: mechScan.regime, btcChange24hPct: mechScan.btcChange24hPct, rankedSignals, sigBySym, mlModel, getFeatures,
+    });
+    ordersExecuted += convexRes.ordersExecuted;
+    actionsExecuted.push(...convexRes.actionsExecuted);
+  }
 
   const projForAi = getPaperPortfolioProjection(db);
   const { prompt, sha256, stats } = buildOptimizedAiDossier({
-    db,
-    portfolio: projForAi,
-    regime: mechScan.regime,
-    dispersionPct: mechScan.dispersionPct,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    signals: rankedSignals,
-    orderBooks,
-    sectorPerf24h,
-    mlModel,
+    db, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
+    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, orderBooks, sectorPerf24h, mlModel,
   });
 
-  emit(
-    "dossier_ready",
-    `Dossier IA prêt (${stats.candidatesAnalyzed} cryptos classées Alpha, ${stats.orderbooksFetched} carnets, Bandit ${mlModel.bandit?.recommendedArm ?? "—"})...`,
-    66
-  );
+  emit("dossier_ready", `Dossier IA prêt (${stats.candidatesAnalyzed} cryptos classées Alpha, ${stats.orderbooksFetched} carnets, Bandit ${mlModel.bandit?.recommendedArm ?? "—"})...`, 66);
 
   const cfgModel = db.prepare("SELECT value FROM crypto_config WHERE key = 'codex_model'").get() as { value: string } | undefined;
   const brainChain = options.brainChain ?? new TradingBrainChain();
   const { output: aiOut, brainUsed } = await brainChain.execute(options.preferredBrain ?? "AUTO", {
-    prompt,
-    portfolio: projForAi,
-    regime: mechScan.regime,
-    dispersionPct: mechScan.dispersionPct,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    signals: rankedSignals,
-    mlModel,
-    codexModel: cfgModel?.value,
-    emit,
+    prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
+    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, emit,
   });
 
   emit("execute", `Validation Garde-Fous Quant, Diversification & Kelly (${brainUsed})...`, 92);
 
   const execRes = executeValidatedDecisions({
-    db,
-    aiOut,
-    brainUsed,
-    sigBySym,
-    orderBooks,
-    mlModel,
-    currentFearGreed,
-    btcChange24hPct: mechScan.btcChange24hPct,
-    getFeatures,
+    db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed,
+    btcChange24hPct: mechScan.btcChange24hPct, blackSwanShock, getFeatures,
   });
   ordersExecuted += execRes.ordersExecuted;
   actionsExecuted.push(...execRes.actionsExecuted);

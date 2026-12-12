@@ -55,12 +55,15 @@ export function rankAlphaCandidates(params: {
     const sharpeBonus = Math.max(-8, Math.min(10, intradaySharpeProxy * 3.5));
     const flowLongBonus = taker * 12;
     const flowShortBonus = -taker * 12;
+    const tsmom = s.tsmomForecast4h ?? 0;
+    const tsmomLongBonus = tsmom * 14;
+    const tsmomShortBonus = -tsmom * 14;
 
     const alphaLongScore = Number(
-      Math.max(0, Math.min(100, s.explosiveScore + relLongBonus + sharpeBonus + flowLongBonus + mlLongBonus)).toFixed(1)
+      Math.max(0, Math.min(100, s.explosiveScore + relLongBonus + sharpeBonus + flowLongBonus + tsmomLongBonus + mlLongBonus)).toFixed(1)
     );
     const alphaShortScore = Number(
-      Math.max(0, Math.min(100, s.shortScore + relShortBonus - sharpeBonus + flowShortBonus + mlShortBonus)).toFixed(1)
+      Math.max(0, Math.min(100, s.shortScore + relShortBonus - sharpeBonus + flowShortBonus + tsmomShortBonus + mlShortBonus)).toFixed(1)
     );
 
     // Penalize SHORT ranking if BTC is strongly green (>= +2.5%) so leaders rise cleanly to the top
