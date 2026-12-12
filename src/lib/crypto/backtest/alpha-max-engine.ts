@@ -448,20 +448,12 @@ function simulateAlphaMaxBook(params: {
       pendingTargets = [];
     }
 
-    // 3) Intra-bar Chandelier Trailing Stop & Pyramiding check
+    // 3) Intra-bar Chandelier Trailing Stop (strictly causal: test prior stop before updating for t+1) & Pyramiding
     for (const [idx, pos] of Array.from(positions.entries())) {
       const a = assets[idx];
       if (!a.valid[t]) continue;
 
-      // Update highest price and Chandelier Stop (never moves down!)
-      if (a.high[t] > pos.highestSinceEntry) {
-        pos.highestSinceEntry = a.high[t];
-      }
-      const atr = Math.max(a.atr14[t] || a.close[t] * 0.04, a.close[t] * 0.02);
-      const chandelier = pos.highestSinceEntry - (pos.engine === "CAPITULATION" ? 2.2 : 3.5) * atr;
-      if (chandelier > pos.stopPrice) pos.stopPrice = chandelier;
-
-      // Check Stop-Loss hit intra-bar (adverse execution)
+      // Check Stop-Loss hit intra-bar against causal stop known entering bar t (adverse execution)
       if (a.low[t] <= pos.stopPrice) {
         const triggerP = Math.min(a.open[t], pos.stopPrice);
         const execP = triggerP * (1 - feeSlipFrac);
@@ -475,7 +467,15 @@ function simulateAlphaMaxBook(params: {
         continue;
       }
 
-      // Convexity mode: Pyramid on winning trades (+1R and +2R) while raising stop toward breakeven!
+      // Position survived bar t: update highestSinceEntry and ratchet Chandelier Stop for bar t+1 (never moves down!)
+      if (a.high[t] > pos.highestSinceEntry) {
+        pos.highestSinceEntry = a.high[t];
+      }
+      const atr = Math.max(a.atr14[t] || a.close[t] * 0.04, a.close[t] * 0.02);
+      const chandelier = pos.highestSinceEntry - (pos.engine === "CAPITULATION" ? 2.2 : 3.5) * atr;
+      if (chandelier > pos.stopPrice) pos.stopPrice = chandelier;
+
+      // Convexity mode: Pyramid on winning trades (+1R and +2R) at close(t) while raising stop toward breakeven for t+1!
       if (mode === "ALPHA_MAX_CONVEXITY" && pos.pyramidsDone < 2 && cash > 5) {
         const rMultiple = (a.close[t] - pos.entryPrice) / Math.max(1e-9, pos.initialRiskPerUnit);
         if ((pos.pyramidsDone === 0 && rMultiple >= 1.0) || (pos.pyramidsDone === 1 && rMultiple >= 2.0)) {
@@ -489,7 +489,7 @@ function simulateAlphaMaxBook(params: {
             cash -= addSpend;
             totalCosts += addSpend * feeSlipFrac;
             pos.pyramidsDone++;
-            // Lock stop at breakeven minimum after pyramiding
+            // Lock stop at breakeven minimum after pyramiding (applies from bar t+1)
             pos.stopPrice = Math.max(pos.stopPrice, pos.entryPrice * 0.995);
           }
         }

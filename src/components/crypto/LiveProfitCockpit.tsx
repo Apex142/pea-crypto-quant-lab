@@ -95,7 +95,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
   const [liveBannerAlert, setLiveBannerAlert] = useState<{ tone: "gain" | "loss" | "trigger"; text: string } | null>(null);
   const [soundOn, setSoundOn] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
-  const [brainMode, setBrainMode] = useState<"AUTO" | "CODEX" | "QUANT">("AUTO");
+  const [brainMode, setBrainMode] = useState<"AUTO" | "CODEX" | "GEMINI" | "QUANT">("AUTO");
   const [aiCadenceMin, setAiCadenceMin] = useState<number>(5);
   const [autoPilotOn, setAutoPilotOn] = useState(false);
   const [cloudConfigured, setCloudConfigured] = useState(false);
@@ -118,7 +118,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
   const runCycleRef = React.useRef<(fresh?: boolean) => Promise<void>>(async () => {});
 
   const syncControlStateToServer = useCallback(
-    async (patch: { enabled?: boolean; brain?: "AUTO" | "CODEX" | "QUANT"; cadenceMin?: number }) => {
+    async (patch: { enabled?: boolean; brain?: "AUTO" | "CODEX" | "GEMINI" | "QUANT"; cadenceMin?: number }) => {
       try {
         await fetch("/api/crypto/autonomous", {
           method: "PATCH",
@@ -145,7 +145,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
         if (ad.mlSummary) setMlSummary(ad.mlSummary);
         if (ad.controlState) {
           setAutoPilotOn(Boolean(ad.controlState.enabled));
-          if (["AUTO", "CODEX", "QUANT"].includes(ad.controlState.brain)) {
+          if (["AUTO", "CODEX", "GEMINI", "QUANT"].includes(ad.controlState.brain)) {
             setBrainMode(ad.controlState.brain);
           }
           if (typeof ad.controlState.cadenceMin === "number") {

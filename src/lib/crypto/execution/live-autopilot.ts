@@ -501,49 +501,84 @@ export async function runLiveAutoPilotCycle(
   let ordersExecuted = 0;
   let stopsRaised = 0;
 
-  // Step A: Manage open positions (ratchet Chandelier Stop up + auto-exit if breached or regime DEFENSIVE)
+  // Step A: Manage open positions (ratchet Chandelier Stop for LONG up / SHORT down + auto-exit if breached)
   for (const pos of projBefore.positions) {
     const sig = sigByKey.get(pos.assetKey);
     const livePrice = sig?.priceUsd ?? pos.lastPriceUsd;
-    const newChandelier = sig?.chandelierStop4h ?? livePrice * 0.92;
+    const isShort = pos.direction === "SHORT";
     const currentStop = pos.stopLossUsd ?? 0;
 
-    if (newChandelier > currentStop * 1.002 && livePrice > newChandelier) {
-      withCryptoTransaction(db, () => {
-        db.prepare("UPDATE paper_positions SET stop_loss_usd = ?, updated_at = ? WHERE asset_key = ?").run(
-          newChandelier,
-          now,
-          pos.assetKey
-        );
-      });
-      stopsRaised++;
-      actionsTaken.push(`Trailing Stop ${pos.symbol} remonté à ${newChandelier.toPrecision(5)} $.`);
+    let activeStop = currentStop;
+    if (!isShort) {
+      const newChandelier = sig?.chandelierStop4h ?? livePrice * 0.92;
+      if (newChandelier > currentStop * 1.002 && livePrice > newChandelier) {
+        activeStop = newChandelier;
+        if (executeTrades) {
+          withCryptoTransaction(db, () => {
+            db.prepare("UPDATE paper_positions SET stop_loss_usd = ?, updated_at = ? WHERE asset_key = ?").run(
+              newChandelier,
+              now,
+              pos.assetKey
+            );
+          });
+          stopsRaised++;
+          actionsTaken.push(`Trailing Stop LONG ${pos.symbol} remonté à ${newChandelier.toPrecision(5)} $.`);
+        }
+      } else {
+        activeStop = Math.max(currentStop, newChandelier > livePrice ? currentStop : newChandelier);
+      }
+    } else {
+      const newShortChandelier = sig?.chandelierShortStop4h ?? livePrice * 1.08;
+      if ((currentStop === 0 || newShortChandelier < currentStop * 0.998) && livePrice < newShortChandelier) {
+        activeStop = newShortChandelier;
+        if (executeTrades) {
+          withCryptoTransaction(db, () => {
+            db.prepare("UPDATE paper_positions SET stop_loss_usd = ?, updated_at = ? WHERE asset_key = ?").run(
+              newShortChandelier,
+              now,
+              pos.assetKey
+            );
+          });
+          stopsRaised++;
+          actionsTaken.push(`Trailing Stop SHORT ${pos.symbol} abaissé à ${newShortChandelier.toPrecision(5)} $.`);
+        }
+      } else {
+        activeStop =
+          currentStop > 0
+            ? newShortChandelier < livePrice
+              ? currentStop
+              : Math.min(currentStop, newShortChandelier)
+            : newShortChandelier;
+      }
     }
 
-    const activeStop = Math.max(currentStop, newChandelier > livePrice ? currentStop : newChandelier);
-    const stopHit = activeStop > 0 && livePrice <= activeStop;
-    const crashExit = regime === "DEFENSIVE_CASH" && pos.unrealizedPnlPct < -2;
+    const stopHit = activeStop > 0 && (isShort ? livePrice >= activeStop : livePrice <= activeStop);
+    const crashExit = !isShort && regime === "DEFENSIVE_CASH" && pos.unrealizedPnlPct < -2;
+    const squeezeExit = isShort && regime !== "DEFENSIVE_CASH" && pos.unrealizedPnlPct < -1.5;
 
-    if (executeTrades && (stopHit || crashExit)) {
+    if (executeTrades && (stopHit || crashExit || squeezeExit)) {
       try {
+        const closeNotional = Math.max(10, pos.marketValueUsd * 1.15, atomicToFloat(pos.qtyAtomic) * livePrice * 1.1);
         const res = executePaperOrder(db, {
-          clientRequestId: `AUTOPILOT_SELL_${pos.symbol}_${Date.now()}`,
+          clientRequestId: `AUTOPILOT_${isShort ? "COVER" : "SELL"}_${pos.symbol}_${Date.now()}`,
           assetKey: pos.assetKey,
           symbol: pos.symbol,
-          side: "SELL",
+          side: isShort ? "COVER" : "SELL",
           orderType: "MARKET",
-          notionalUsd: atomicToFloat(pos.qtyAtomic) * livePrice * 1.05,
+          notionalUsd: closeNotional,
           currentPriceUsd: livePrice,
           regime,
           riskProfile: "CONVEXITY",
           rationale: stopHit
-            ? `[Pilote Auto] Chandelier Stop 4h touché (${activeStop.toPrecision(5)} $).`
+            ? `[Pilote Auto] Chandelier Stop 4h ${pos.direction} touché (${activeStop.toPrecision(5)} $).`
+            : squeezeExit
+            ? `[Pilote Auto] Protection anti-short-squeeze (${pos.unrealizedPnlPct.toFixed(2)} %).`
             : `[Pilote Auto] Protection cash : BTC ${btcChg.toFixed(1)} % en 24h.`,
         });
         ordersExecuted++;
         actionsTaken.push(res.message);
       } catch (err) {
-        actionsTaken.push(`Échec vente ${pos.symbol} : ${err instanceof Error ? err.message : String(err)}`);
+        actionsTaken.push(`Échec clôture ${pos.symbol} : ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }
@@ -597,15 +632,17 @@ export async function runLiveAutoPilotCycle(
     );
   }
 
-  const finalProj = getPaperPortfolioProjection(db);
-  recordLiveEquitySnapshot(db, finalProj, regime);
+  const finalProj = getPaperPortfolioProjection(db, { persistHwm: executeTrades });
+  if (executeTrades) {
+    recordLiveEquitySnapshot(db, finalProj, regime);
 
-  withCryptoTransaction(db, () => {
-    db.prepare(
-      `INSERT INTO paper_autopilot_logs (run_at, action_summary, regime, dispersion_pct, orders_executed, equity_after_usd)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(now, actionsTaken.join(" | ").slice(0, 500), regime, Number(dispersionPct.toFixed(2)), ordersExecuted, finalProj.totalEquityUsd);
-  });
+    withCryptoTransaction(db, () => {
+      db.prepare(
+        `INSERT INTO paper_autopilot_logs (run_at, action_summary, regime, dispersion_pct, orders_executed, equity_after_usd)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(now, actionsTaken.join(" | ").slice(0, 500), regime, Number(dispersionPct.toFixed(2)), ordersExecuted, finalProj.totalEquityUsd);
+    });
+  }
 
   return {
     runAt: now,

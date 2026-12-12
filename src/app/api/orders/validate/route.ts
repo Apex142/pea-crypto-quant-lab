@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db/client";
 import { validateCheckboxExecution } from "@/lib/db/ledger";
 import { eurToMicro } from "@/lib/money";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 const ValidateSchema = z.object({
   proposedOrderId: z.number().int().positive(),
@@ -18,6 +19,9 @@ const ValidateSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     const body = ValidateSchema.parse(await req.json());
     const db = getDb();
 

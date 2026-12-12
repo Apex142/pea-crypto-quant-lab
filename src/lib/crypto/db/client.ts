@@ -68,45 +68,53 @@ export function openCryptoDatabase(dbPath: string = getCryptoDbPath()): Database
 
   const db = new Database(dbPath);
   db.exec(CRYPTO_SCHEMA_SQL);
+  ensureCryptoColumnUpgrades(db);
   initializeCryptoDefaults(db);
   return db;
+}
+
+function ensureCryptoColumnUpgrades(db: Database.Database): void {
+  try {
+    db.exec("ALTER TABLE paper_ai_agent_cycles ADD COLUMN mascot_line TEXT NOT NULL DEFAULT ''");
+  } catch {
+    // Column already exists
+  }
+  try {
+    db.exec("ALTER TABLE paper_positions ADD COLUMN direction TEXT NOT NULL DEFAULT 'LONG'");
+  } catch {
+    // Column already exists
+  }
+  // Safe migration check for legacy DBs lacking SHORT/COVER in paper_orders CHECK constraint.
+  // Never drop data silently unless explicitly authorized via ALLOW_CRYPTO_DESTRUCTIVE_MIGRATION=1.
+  const ordSql =
+    (
+      db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='paper_orders'").get() as
+        | { sql?: string }
+        | undefined
+    )?.sql ?? "";
+  if (ordSql && !ordSql.includes("SHORT")) {
+    if (process.env.ALLOW_CRYPTO_DESTRUCTIVE_MIGRATION === "1") {
+      db.exec(`
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE IF EXISTS paper_postings;
+        DROP TABLE IF EXISTS paper_ledger_entries;
+        DROP TABLE IF EXISTS paper_orders;
+        DROP TABLE IF EXISTS paper_positions;
+        DROP TABLE IF EXISTS paper_ml_experiences;
+        PRAGMA foreign_keys = ON;
+      `);
+      db.exec(CRYPTO_SCHEMA_SQL);
+    } else {
+      console.warn(
+        "[crypto-db] Legacy paper_orders schema detected (missing SHORT/COVER). Set ALLOW_CRYPTO_DESTRUCTIVE_MIGRATION=1 to reset paper tables."
+      );
+    }
+  }
 }
 
 export function getCryptoDb(): Database.Database {
   if (!cachedCryptoDb) {
     cachedCryptoDb = openCryptoDatabase();
-  } else {
-    // Hot-reload safety in `next dev`: ensure any newly added tables exist on cached connection
-    cachedCryptoDb.exec(CRYPTO_SCHEMA_SQL);
-  }
-  try {
-    cachedCryptoDb.exec("ALTER TABLE paper_ai_agent_cycles ADD COLUMN mascot_line TEXT NOT NULL DEFAULT ''");
-  } catch {
-    // Column already exists
-  }
-  try {
-    cachedCryptoDb.exec("ALTER TABLE paper_positions ADD COLUMN direction TEXT NOT NULL DEFAULT 'LONG'");
-  } catch {
-    // Column already exists
-  }
-  // One-time schema upgrade if existing crypto-sim.db still has old CHECK without SHORT/COVER
-  const ordSql = (
-    cachedCryptoDb.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='paper_orders'").get() as
-      | { sql?: string }
-      | undefined
-  )?.sql ?? "";
-  if (ordSql && !ordSql.includes("SHORT")) {
-    cachedCryptoDb.exec(`
-      PRAGMA foreign_keys = OFF;
-      DROP TABLE IF EXISTS paper_postings;
-      DROP TABLE IF EXISTS paper_ledger_entries;
-      DROP TABLE IF EXISTS paper_orders;
-      DROP TABLE IF EXISTS paper_positions;
-      DROP TABLE IF EXISTS paper_ml_experiences;
-      PRAGMA foreign_keys = ON;
-    `);
-    cachedCryptoDb.exec(CRYPTO_SCHEMA_SQL);
-    initializeCryptoDefaults(cachedCryptoDb);
   }
   return cachedCryptoDb;
 }

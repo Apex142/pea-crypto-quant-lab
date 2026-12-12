@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 import {
   compute30DayOperationalTracker,
@@ -8,6 +8,7 @@ import {
   refreshLiveBinanceQuotes,
   runLiveAutoPilotCycle,
 } from "@/lib/crypto/execution/live-autopilot";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -75,6 +76,10 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
+    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     let executeTrades = true;
     try {
@@ -85,6 +90,10 @@ export async function POST(req: Request) {
     }
 
     const result = await runLiveAutoPilotCycle(db, { executeTrades, maxOpenPositions: 3 });
+    if (executeTrades) {
+      await persistCryptoDbToCloud(db);
+    }
+
     const resetRow = db
       .prepare(
         `SELECT MAX(created_at) AS since_at FROM paper_ledger_entries

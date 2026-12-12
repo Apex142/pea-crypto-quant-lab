@@ -14,6 +14,7 @@ import {
   setAutonomousControlState,
 } from "@/lib/crypto/ai/autonomous-state";
 import { trainOnlineMlModel } from "@/lib/crypto/quant/online-ml";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -32,6 +33,21 @@ function loadRecentCycles(db: ReturnType<typeof getCryptoDb>) {
     });
 }
 
+function serializeMlSummary(ml: ReturnType<typeof trainOnlineMlModel>) {
+  return {
+    modelVersion: ml.modelVersion,
+    promotionStatus: ml.promotionStatus,
+    promotionReason: ml.promotionReason,
+    oosMetrics: ml.oosMetrics,
+    trainedSamples: ml.trainedSamples,
+    totalRecorded: ml.totalRecorded,
+    liveAccuracyPct: ml.liveAccuracyPct,
+    mistakesCount: ml.mistakesCount,
+    featureWeights: ml.featureWeights,
+    recentMistakes: ml.recentMistakes,
+  };
+}
+
 export async function GET() {
   try {
     await hydrateCryptoDbFromCloud();
@@ -43,18 +59,7 @@ export async function GET() {
       lastSignals: getPersistedScannerSignals(db),
       cloudSync: getCloudSyncDiagnostics(),
       cycles: loadRecentCycles(db),
-      mlSummary: {
-        modelVersion: ml.modelVersion,
-        promotionStatus: ml.promotionStatus,
-        promotionReason: ml.promotionReason,
-        oosMetrics: ml.oosMetrics,
-        trainedSamples: ml.trainedSamples,
-        totalRecorded: ml.totalRecorded,
-        liveAccuracyPct: ml.liveAccuracyPct,
-        mistakesCount: ml.mistakesCount,
-        featureWeights: ml.featureWeights,
-        recentMistakes: ml.recentMistakes,
-      },
+      mlSummary: serializeMlSummary(ml),
     });
   } catch (err) {
     return NextResponse.json(
@@ -70,6 +75,9 @@ export async function GET() {
  */
 export async function PATCH(req: Request) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const body = (await req.json().catch(() => ({}))) as {
@@ -93,6 +101,11 @@ export async function PATCH(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const auth = verifyMutationRequest(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+  }
+
   let preferredBrain: AutonomousBrainMode = "AUTO";
   let startFresh100 = false;
   let enableAutonomous: boolean | undefined;
@@ -113,8 +126,14 @@ export async function POST(req: Request) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      let closed = false;
       const send = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          closed = true;
+        }
       };
 
       try {
@@ -148,7 +167,7 @@ export async function POST(req: Request) {
         if (cloudRes.synced) {
           send("progress", {
             step: "cloud_sync",
-            detail: `Cloud Postgres (${cloudRes.envKey ?? "Neon"}) synchronisé avec succès.`,
+            detail: "Cloud Postgres synchronisé avec succès.",
             pct: 100,
           });
         } else if (process.env.VERCEL === "1") {
@@ -185,19 +204,17 @@ export async function POST(req: Request) {
           cloudSync: getCloudSyncDiagnostics(),
           equityHistory,
           cycles: loadRecentCycles(db),
-          mlSummary: {
-            trainedSamples: ml.trainedSamples,
-            totalRecorded: ml.totalRecorded,
-            liveAccuracyPct: ml.liveAccuracyPct,
-            mistakesCount: ml.mistakesCount,
-            featureWeights: ml.featureWeights,
-            recentMistakes: ml.recentMistakes,
-          },
+          mlSummary: serializeMlSummary(ml),
         });
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur cycle agent autonome" });
       } finally {
-        controller.close();
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
       }
     },
   });

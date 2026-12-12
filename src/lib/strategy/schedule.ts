@@ -36,6 +36,30 @@ const NON_FULL_COMMON_SESSIONS: Record<string, string> = {
   "2026-12-25": "Noël (Euronext & NYSE fermés)",
   "2026-12-31": "Veille du Nouvel An (demi-séance Euronext)",
   "2027-01-01": "Jour de l'An (Euronext & NYSE fermés)",
+  "2027-01-18": "Martin Luther King Jr. Day (NYSE fermé)",
+  "2027-02-15": "Presidents' Day (NYSE fermé)",
+  "2027-03-26": "Vendredi Saint (Euronext & NYSE fermés)",
+  "2027-03-29": "Lundi de Pâques (Euronext fermé)",
+  "2027-05-31": "Memorial Day (NYSE fermé)",
+  "2027-06-18": "Juneteenth observé (NYSE fermé)",
+  "2027-07-05": "Independence Day observé (NYSE fermé)",
+  "2027-09-06": "Labor Day (NYSE fermé)",
+  "2027-11-25": "Thanksgiving US (NYSE fermé)",
+  "2027-11-26": "Lendemain de Thanksgiving (demi-séance NYSE)",
+  "2027-12-24": "Veille de Noël (Euronext/NYSE fermé/demi-séance)",
+  "2027-12-31": "Veille du Nouvel An (demi-séance Euronext)",
+  "2028-01-17": "Martin Luther King Jr. Day (NYSE fermé)",
+  "2028-02-21": "Presidents' Day (NYSE fermé)",
+  "2028-04-14": "Vendredi Saint (Euronext & NYSE fermés)",
+  "2028-04-17": "Lundi de Pâques (Euronext fermé)",
+  "2028-05-01": "Fête du Travail (Euronext fermé)",
+  "2028-05-29": "Memorial Day (NYSE fermé)",
+  "2028-06-19": "Juneteenth (NYSE fermé)",
+  "2028-07-04": "Independence Day (NYSE fermé)",
+  "2028-09-04": "Labor Day (NYSE fermé)",
+  "2028-11-23": "Thanksgiving US (NYSE fermé)",
+  "2028-11-24": "Lendemain de Thanksgiving (demi-séance NYSE)",
+  "2028-12-25": "Noël (Euronext & NYSE fermés)",
 };
 
 function toIsoDate(d: Date): string {
@@ -114,23 +138,35 @@ export function computeLogicalSchedule(params: {
       "Régime VERT calme : contrôle hebdomadaire (toutes les 5 séances communes) + check-in émotionnel.";
   }
 
-  // 2. Next logical BoursoBank Buy Window (strictly full common session, avoiding FOMC/CPI day-before if possible)
+  // 2. Next logical BoursoBank Buy Window (strictly full common session, skipping back-to-back FOMC/CPI collisions)
   const nextCommon1 = todayCheck.ok ? params.todayIso : addFullCommonSessions(params.todayIso, 1);
   const futureBinaryEvent = params.upcomingEvents.find(
     (e) => (e.event_type === "FOMC" || e.event_type === "CPI_US") && e.event_timestamp_utc.slice(0, 10) >= params.todayIso
   );
+  const binaryEventsByDate = new Map<string, string>();
+  for (const e of params.upcomingEvents) {
+    if (e.event_type === "FOMC" || e.event_type === "CPI_US") {
+      const evDate = e.event_timestamp_utc.slice(0, 10);
+      if (evDate >= params.todayIso) {
+        binaryEventsByDate.set(evDate, e.event_type);
+      }
+    }
+  }
 
   let nextBuyIso = nextCommon1;
   let nextBuyReason = todayCheck.ok
     ? "Séance pleine commune active : fenêtre optimale Paris + New York (spreads au plus bas)."
     : `Report automatique hors ${todayCheck.reason} : 1re séance pleine commune disponible pour passer ton ordre BoursoBank.`;
 
-  if (futureBinaryEvent) {
-    const evDate = futureBinaryEvent.event_timestamp_utc.slice(0, 10);
-    if (nextBuyIso === evDate) {
-      nextBuyIso = addFullCommonSessions(evDate, 1);
-      nextBuyReason = `Événement binaire ${futureBinaryEvent.event_type} le ${evDate} : fenêtre décalée au lendemain post-annonce.`;
-    }
+  const skippedEvents: string[] = [];
+  let shiftGuard = 0;
+  while (binaryEventsByDate.has(nextBuyIso) && shiftGuard < 5) {
+    skippedEvents.push(`${binaryEventsByDate.get(nextBuyIso)} (${nextBuyIso})`);
+    nextBuyIso = addFullCommonSessions(nextBuyIso, 1);
+    shiftGuard++;
+  }
+  if (skippedEvents.length > 0) {
+    nextBuyReason = `Événement(s) binaire(s) ${skippedEvents.join(" + ")} : fenêtre décalée au lendemain post-annonce.`;
   }
 
   const buyTargetNote = !params.phase0GatePassed

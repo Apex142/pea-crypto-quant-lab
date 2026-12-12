@@ -279,9 +279,9 @@ export function computeHurstRS(logReturns: number[], seed = 42): HurstResult {
   };
 
   const hurst = calcSingle(logReturns);
-  // Deterministic block bootstrap (60 resamples, block length 16)
+  // Deterministic block bootstrap (60 resamples, adaptive block length preserving long-range dependence)
   const rng = createSeededRng(seed);
-  const blockLen = 16;
+  const blockLen = Math.min(64, Math.max(16, Math.floor(logReturns.length / 8)));
   const boot: number[] = [];
   if (logReturns.length >= 64) {
     const numBlocks = Math.ceil(logReturns.length / blockLen);
@@ -298,8 +298,8 @@ export function computeHurstRS(logReturns: number[], seed = 42): HurstResult {
     boot.sort((a, b) => a - b);
   }
 
-  const ciLow = boot.length ? quantileSorted(boot, 0.05) : Math.max(0.1, hurst - 0.12);
-  const ciHigh = boot.length ? quantileSorted(boot, 0.95) : Math.min(0.9, hurst + 0.12);
+  const ciLow = boot.length ? quantileSorted(boot, 0.025) : Math.max(0.1, hurst - 0.12);
+  const ciHigh = boot.length ? quantileSorted(boot, 0.975) : Math.min(0.9, hurst + 0.12);
   const classification: HurstResult["classification"] =
     logReturns.length < 128
       ? "INDETERMINATE"
@@ -508,14 +508,16 @@ export function fitVolatilityAndJumpModel(logReturns: number[]): VolatilityGarch
     }
   }
 
-  // Estimate Student-t degrees of freedom from excess kurtosis (bounded [3, 30])
+  // Merton jump estimation on |z| > 3.0 residuals, and Student-t df on non-jump body (avoids double-counting tail jumps)
   const std = Math.sqrt(sampleVar);
-  const kurt = eps.reduce((acc, e) => acc + Math.pow(e / std, 4), 0) / eps.length;
+  const jumps = eps.filter((e) => Math.abs(e) > 3.0 * std);
+  const body = eps.filter((e) => Math.abs(e) <= 3.0 * std);
+  const bodyStd = body.length >= 20 ? Math.max(1e-6, stdDev(body, 0)) : std;
+  const kurtSrc = body.length >= 20 ? body : eps;
+  const kurt = kurtSrc.reduce((acc, e) => acc + Math.pow(e / bodyStd, 4), 0) / kurtSrc.length;
   const excessKurt = Math.max(0.2, kurt - 3);
   const estDf = Math.max(3, Math.min(30, Math.round(4 + 6 / excessKurt)));
 
-  // Merton jump estimation on |z| > 3.0 residuals
-  const jumps = eps.filter((e) => Math.abs(e) > 3.0 * std);
   const jumpLambda = Math.min(0.12, Math.max(0.005, jumps.length / eps.length));
   const jumpMean = jumps.length >= 2 ? mean(jumps) : -0.015;
   const jumpVol = jumps.length >= 3 ? Math.max(0.02, stdDev(jumps, jumpMean)) : Math.max(0.03, std * 2.2);
@@ -626,11 +628,11 @@ export function computeCrossAssetBeta(
 ): CrossAssetBetaResult | null {
   if (assetBars.length < 30 || benchBars.length < 30) return null;
   const benchMap = new Map(benchBars.map((b) => [b.openTime, b.close]));
-  const aligned: Array<{ a: number; b: number }> = [];
+  const aligned: Array<{ date: string; a: number; b: number }> = [];
   for (const ab of assetBars) {
     const bc = benchMap.get(ab.openTime);
     if (bc && bc > 0 && ab.close > 0) {
-      aligned.push({ a: ab.close, b: bc });
+      aligned.push({ date: ab.openTime, a: ab.close, b: bc });
     }
   }
   if (aligned.length < 25) return null;
@@ -638,8 +640,14 @@ export function computeCrossAssetBeta(
   const aRets: number[] = [];
   const bRets: number[] = [];
   for (let i = 1; i < aligned.length; i++) {
-    aRets.push(Math.log(aligned[i].a / aligned[i - 1].a));
-    bRets.push(Math.log(aligned[i].b / aligned[i - 1].b));
+    const tPrev = Date.parse(aligned[i - 1].date);
+    const tCur = Date.parse(aligned[i].date);
+    const gapDays =
+      Number.isFinite(tPrev) && Number.isFinite(tCur) ? Math.round((tCur - tPrev) / 86_400_000) : 1;
+    if (gapDays <= 0 || gapDays > 7) continue;
+    const invSqrtDt = 1 / Math.sqrt(gapDays);
+    aRets.push(Math.log(aligned[i].a / aligned[i - 1].a) * invSqrtDt);
+    bRets.push(Math.log(aligned[i].b / aligned[i - 1].b) * invSqrtDt);
   }
 
   const calcWindow = (win: number) => {
@@ -674,7 +682,7 @@ export function computeCrossAssetBeta(
 }
 
 /**
- * Explainable 4-state regime classifier with 3-bar hysteresis.
+ * Explainable 4-state regime classifier with true EMA50 and persistence tracking.
  */
 export function diagnoseCryptoRegime(
   bars: CryptoBar[],
@@ -686,10 +694,11 @@ export function diagnoseCryptoRegime(
 ): RegimeDiagnosis {
   const closes = bars.map((b) => b.close);
   const lastClose = closes[closes.length - 1] ?? 1;
-  const ema50 =
-    closes.length >= 50
-      ? closes.slice(-50).reduce((a, b) => a + b, 0) / 50
-      : closes.reduce((a, b) => a + b, 0) / Math.max(1, closes.length);
+  let ema50 = closes[0] ?? lastClose;
+  const k50 = 2 / 51;
+  for (let i = 1; i < closes.length; i++) {
+    ema50 = closes[i] * k50 + ema50 * (1 - k50);
+  }
   const ratioEma = lastClose / Math.max(1e-12, ema50);
 
   // Compute transparent 0..100 regime affinity scores
@@ -927,6 +936,13 @@ export function runCryptoMonteCarlo(params: {
   const jumpLambda = Math.min(0.12, vol.jumpLambdaDaily * (regime === "HIGH_VOL_CRASH" ? 1.4 : 1.0));
   const jumpMu = vol.jumpMeanPct / 100;
   const jumpSig = vol.jumpVolPct / 100;
+  // Martingale drift compensation for compound Poisson Merton jumps: lambda * (E[e^J] - 1)
+  const jumpDriftComp = jumpLambda * (Math.exp(jumpMu + 0.5 * jumpSig * jumpSig) - 1);
+  // GARCH(1,1) path parameters
+  const gAlpha = Math.max(0.01, Math.min(0.25, vol.alpha));
+  const gBeta = Math.max(0.5, Math.min(0.95, vol.beta));
+  const baseDailyVar = Math.max(1e-6, dailyVol * dailyVol);
+  const gOmega = Math.max(1e-8, baseDailyVar * Math.max(0.01, 1 - gAlpha - gBeta));
 
   // Store prices per day across all paths: dayPrices[d][p]
   const dayPrices: number[][] = Array.from({ length: horizonDays + 1 }, () => new Array(paths));
@@ -938,13 +954,15 @@ export function runCryptoMonteCarlo(params: {
     let price = startPrice;
     let peak = startPrice;
     let maxDd = 0;
+    let hVar = baseDailyVar;
     dayPrices[0][p] = price;
 
     for (let d = 1; d <= horizonDays; d++) {
       const decay = Math.exp(-(d - 1) / Math.max(1, ttlDays));
-      const drift = baseDailyDrift + maxShockDailyDrift * decay;
-      const sigma = dailyVol * (1 + (shockVolBoost - 1) * decay);
+      const drift = baseDailyDrift + maxShockDailyDrift * decay - jumpDriftComp;
+      const sigma = Math.sqrt(hVar) * (1 + (shockVolBoost - 1) * decay);
       const eps = sampleUnitStudentT(df, rng);
+      const diffShock = sigma * eps;
 
       // Merton compound Poisson jump (0 or 1 jump per day approximation)
       let jump = 0;
@@ -952,8 +970,12 @@ export function runCryptoMonteCarlo(params: {
         jump = jumpMu + jumpSig * sampleStandardNormal(rng);
       }
 
-      const logRet = Math.max(-0.55, Math.min(0.55, drift - 0.5 * sigma * sigma + sigma * eps + jump));
+      const logRet = Math.max(-0.55, Math.min(0.55, drift - 0.5 * sigma * sigma + diffShock + jump));
       price = Math.max(startPrice * 0.01, price * Math.exp(logRet));
+      // Evolve GARCH(1,1) conditional variance for next day (bounded to avoid numerical blowup)
+      const innovationSq = Math.min(baseDailyVar * 16, diffShock * diffShock);
+      hVar = Math.max(baseDailyVar * 0.25, Math.min(baseDailyVar * 6, gOmega + gAlpha * innovationSq + gBeta * hVar));
+
       if (price > peak) peak = price;
       const dd = (price - peak) / peak;
       if (dd < maxDd) maxDd = dd;

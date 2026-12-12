@@ -9,9 +9,13 @@ import {
   recordLiveForecastSnapshots,
   runShadowMlArenaWalkForward,
 } from "@/lib/strategy/calibration";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
-export async function POST() {
+export async function POST(req: Request) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     const db = getDb();
 
     const [market, news, macro] = await Promise.all([

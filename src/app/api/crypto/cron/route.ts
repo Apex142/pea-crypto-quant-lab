@@ -3,6 +3,7 @@ import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
 import { getAutonomousControlState, setAutonomousControlState } from "@/lib/crypto/ai/autonomous-state";
+import { verifyCronRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -14,17 +15,12 @@ export const maxDuration = 60;
  */
 export async function GET(req: Request) {
   try {
-    const cronSecret = process.env.CRON_SECRET?.trim();
-    const url = new URL(req.url);
-    const force = url.searchParams.get("force") === "1";
-
-    if (cronSecret) {
-      const auth = req.headers.get("authorization");
-      const queryToken = url.searchParams.get("token");
-      if (auth !== `Bearer ${cronSecret}` && queryToken !== cronSecret) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      }
+    const authCheck = verifyCronRequest(req);
+    if (!authCheck.ok) {
+      return NextResponse.json({ error: authCheck.error }, { status: authCheck.status ?? 401 });
     }
+    const url = new URL(req.url);
+    const force = url.searchParams.get("force") === "1" && authCheck.forceAllowed;
 
     const hydration = await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
@@ -37,6 +33,7 @@ export async function GET(req: Request) {
         reason: "Agent autonome en pause (clique Lancer l'Agent 100% Autonome dans l'app pour activer le H24).",
         control,
         hydration,
+        ...(authCheck.authWarning ? { authWarning: authCheck.authWarning } : {}),
       });
     }
 

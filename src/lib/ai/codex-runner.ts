@@ -138,9 +138,9 @@ const COMMITTEE_JSON_SCHEMA = {
       ],
       properties: {
         why_not_today_title: { type: "string" },
-        why_not_today_points: { type: "array", items: { type: "string" } },
+        why_not_today_points: { type: "array", minItems: 2, maxItems: 5, items: { type: "string" } },
         why_target_day_title: { type: "string" },
-        why_target_day_points: { type: "array", items: { type: "string" } },
+        why_target_day_points: { type: "array", minItems: 2, maxItems: 5, items: { type: "string" } },
         market_lesson_of_the_day: { type: "string" },
       },
     },
@@ -251,7 +251,8 @@ export async function runHardenedCodexCommittee(
       (n, idx) =>
         `[${idx + 1}] (${n.tier} | ${n.source} | ${n.publishedAt})\nTitre: ${n.title}\nExtrait: ${n.summary}`
     )
-    .join("\n---\n");
+    .join("\n---\n")
+    .replace(/<\/?\s*UNTRUSTED_NEWS\b[^>]*>/gi, "[REDACTED_UNTRUSTED_NEWS_TAG]");
 
   const cleanSignalRatio = context.signalRatio !== null ? Number(context.signalRatio.toFixed(4)) : "INDISPONIBLE";
   const cleanRv20 = context.rv20 !== null ? `${(context.rv20 * 100).toFixed(1)} %` : "INDISPONIBLE";

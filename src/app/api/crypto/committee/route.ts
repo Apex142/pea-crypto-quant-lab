@@ -1,10 +1,19 @@
+import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
 import { buildScienceSnapshot } from "@/lib/crypto/analysis";
 import { runCryptoCodexCommittee } from "@/lib/crypto/ai/crypto-committee";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(req: Request) {
+  const auth = verifyMutationRequest(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+  }
+
   const encoder = new TextEncoder();
   let assetKey = "";
   try {
@@ -16,9 +25,17 @@ export async function POST(req: Request) {
 
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (event: string, data: unknown) =>
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      let closed = false;
+      const send = (event: string, data: unknown) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          closed = true;
+        }
+      };
       try {
+        await hydrateCryptoDbFromCloud();
         const db = getCryptoDb();
         const snapshot = buildScienceSnapshot(db, assetKey);
         if (!snapshot) throw new Error("Historique insuffisant pour cette crypto : synchronise d'abord.");
@@ -58,11 +75,17 @@ export async function POST(req: Request) {
           },
           (p) => send("progress", p)
         );
+        await persistCryptoDbToCloud(db);
         send("result", result);
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur Comité Crypto" });
       } finally {
-        controller.close();
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // ignore
+        }
       }
     },
   });

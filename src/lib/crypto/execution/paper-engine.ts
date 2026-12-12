@@ -36,7 +36,10 @@ export interface PaperPortfolioProjection {
   }>;
 }
 
-export function getPaperPortfolioProjection(db: Database.Database): PaperPortfolioProjection {
+export function getPaperPortfolioProjection(
+  db: Database.Database,
+  options: { persistHwm?: boolean } = {}
+): PaperPortfolioProjection {
   const balances = db
     .prepare(
       `SELECT account_code,
@@ -127,7 +130,7 @@ export function getPaperPortfolioProjection(db: Database.Database): PaperPortfol
     .get() as { value: string } | undefined;
   const storedHwm = hwmRow ? Number(hwmRow.value) : 0;
   const highWaterMarkUsd = Math.max(initialVirtualEquityUsd, totalEquityUsd, Number.isFinite(storedHwm) ? storedHwm : 0);
-  if (highWaterMarkUsd > storedHwm + 0.01) {
+  if (options.persistHwm && highWaterMarkUsd > storedHwm + 0.01) {
     db.prepare(
       `INSERT INTO crypto_config (key, value, updated_at) VALUES ('paper_hwm_usd', ?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
@@ -212,11 +215,26 @@ export function executePaperOrder(
       };
     }
 
-    const proj = getPaperPortfolioProjection(db);
-    const refPrice =
-      input.orderType === "LIMIT" && input.limitPriceUsd && input.limitPriceUsd > 0
-        ? input.limitPriceUsd
-        : input.currentPriceUsd;
+    const proj = getPaperPortfolioProjection(db, { persistHwm: true });
+    let refPrice = input.currentPriceUsd;
+    if (input.orderType === "LIMIT") {
+      if (!input.limitPriceUsd || !Number.isFinite(input.limitPriceUsd) || input.limitPriceUsd <= 0) {
+        throw new Error("Prix limite valide requis pour un ordre LIMIT.");
+      }
+      const isBuySide = input.side === "BUY" || input.side === "COVER";
+      if (isBuySide && input.limitPriceUsd < input.currentPriceUsd) {
+        throw new Error(
+          `Ordre LIMIT ${input.side} non exécutable immédiatement : limite (${input.limitPriceUsd} $) < prix marché (${input.currentPriceUsd} $).`
+        );
+      }
+      if (!isBuySide && input.limitPriceUsd > input.currentPriceUsd) {
+        throw new Error(
+          `Ordre LIMIT ${input.side} non exécutable immédiatement : limite (${input.limitPriceUsd} $) > prix marché (${input.currentPriceUsd} $).`
+        );
+      }
+      // Marketable limit executes at current market price (never better than market)
+      refPrice = input.currentPriceUsd;
+    }
 
     // Anti-ruin verrous on opening entries (BUY = Long, SHORT = Collateralized 1x Short)
     const isConvex = input.riskProfile === "CONVEXITY";
@@ -328,6 +346,9 @@ export function executePaperOrder(
       const newQtyFloat = atomicToFloat(newAtomic);
       const newAvgPrice = newQtyFloat > 0 ? microToUsd(newCostMicro) / newQtyFloat : execPrice;
 
+      const hadOpenPos = Boolean(curPos && BigInt(curPos.qty_atomic) > 0n);
+      const nextSl = hadOpenPos ? (input.stopLossUsd ?? null) : (input.stopLossUsd ?? null);
+      const nextTp = hadOpenPos ? (input.takeProfitUsd ?? null) : (input.takeProfitUsd ?? null);
       db.prepare(
         `INSERT INTO paper_positions (asset_key, symbol, direction, qty_atomic, avg_entry_price_usd, cost_basis_micro, stop_loss_usd, take_profit_usd, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -336,8 +357,8 @@ export function executePaperOrder(
            qty_atomic = excluded.qty_atomic,
            avg_entry_price_usd = excluded.avg_entry_price_usd,
            cost_basis_micro = excluded.cost_basis_micro,
-           stop_loss_usd = COALESCE(excluded.stop_loss_usd, paper_positions.stop_loss_usd),
-           take_profit_usd = COALESCE(excluded.take_profit_usd, paper_positions.take_profit_usd),
+           stop_loss_usd = CASE WHEN ? = 1 THEN COALESCE(excluded.stop_loss_usd, paper_positions.stop_loss_usd) ELSE excluded.stop_loss_usd END,
+           take_profit_usd = CASE WHEN ? = 1 THEN COALESCE(excluded.take_profit_usd, paper_positions.take_profit_usd) ELSE excluded.take_profit_usd END,
            updated_at = excluded.updated_at`
       ).run(
         input.assetKey,
@@ -346,9 +367,11 @@ export function executePaperOrder(
         newAtomic,
         newAvgPrice,
         newCostMicro,
-        input.stopLossUsd ?? null,
-        input.takeProfitUsd ?? null,
-        now
+        nextSl,
+        nextTp,
+        now,
+        hadOpenPos ? 1 : 0,
+        hadOpenPos ? 1 : 0
       );
 
       const ordRes = db
@@ -470,11 +493,19 @@ export function executePaperOrder(
 
     const remAtomic = heldAtomic - clampedSellAtomic;
     const remCostMicro = Math.max(0, curPos.cost_basis_micro - costRemovedMicro);
-    db.prepare(
-      `UPDATE paper_positions
-       SET qty_atomic = ?, cost_basis_micro = ?, updated_at = ?
-       WHERE asset_key = ?`
-    ).run(remAtomic.toString(), remCostMicro, now, input.assetKey);
+    if (remAtomic === 0n) {
+      db.prepare(
+        `UPDATE paper_positions
+         SET qty_atomic = '0', cost_basis_micro = 0, stop_loss_usd = NULL, take_profit_usd = NULL, updated_at = ?
+         WHERE asset_key = ?`
+      ).run(now, input.assetKey);
+    } else {
+      db.prepare(
+        `UPDATE paper_positions
+         SET qty_atomic = ?, cost_basis_micro = ?, updated_at = ?
+         WHERE asset_key = ?`
+      ).run(remAtomic.toString(), remCostMicro, now, input.assetKey);
+    }
 
     const ordRes = db
       .prepare(

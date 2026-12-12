@@ -299,12 +299,32 @@ export function validateCheckboxExecution(
 
     const assetAccount = resolveAssetAccount(order.isin, order.pocket);
     const cashAccount = order.pocket === "CORE" ? "CASH_CORE_SETTLED" : "CASH_TACTICAL_SETTLED";
+    const siblingCashAccount = order.pocket === "CORE" ? "CASH_TACTICAL_SETTLED" : "CASH_CORE_SETTLED";
     const grossMicro = input.actualQty * input.actualUnitPriceMicro;
     const now = new Date().toISOString();
 
     const postings: PostingInput[] = [];
     if (order.action === "BUY") {
-      // Debit Asset (gross), Debit Fee Expense (fee), Credit Cash (gross + fee)
+      const totalSpendMicro = grossMicro + input.actualFeeMicro;
+      const getBal = (acc: string) => {
+        const r = db
+          .prepare(
+            "SELECT COALESCE(SUM(debit_micro) - SUM(credit_micro), 0) AS bal FROM ledger_postings WHERE account_code = ?"
+          )
+          .get(acc) as { bal: number };
+        return r.bal;
+      };
+      const primaryBal = getBal(cashAccount);
+      const siblingBal = getBal(siblingCashAccount);
+      const totalSettled = primaryBal + siblingBal;
+
+      if (totalSettled < totalSpendMicro) {
+        throw new Error(
+          `Espèces PEA insuffisantes : disponible ${(totalSettled / 1e6).toFixed(2)} €, requis ${(totalSpendMicro / 1e6).toFixed(2)} € (frais inclus).`
+        );
+      }
+
+      // Debit Asset (gross), Debit Fee Expense (fee), Credit Cash (drawing from primary pocket first, then sibling pocket so neither goes negative!)
       postings.push({
         accountCode: assetAccount,
         debitMicro: grossMicro,
@@ -320,11 +340,22 @@ export function validateCheckboxExecution(
           creditMicro: 0,
         });
       }
-      postings.push({
-        accountCode: cashAccount,
-        debitMicro: 0,
-        creditMicro: grossMicro + input.actualFeeMicro,
-      });
+      const fromPrimary = Math.max(0, Math.min(primaryBal, totalSpendMicro));
+      const fromSibling = totalSpendMicro - fromPrimary;
+      if (fromPrimary > 0) {
+        postings.push({
+          accountCode: cashAccount,
+          debitMicro: 0,
+          creditMicro: fromPrimary,
+        });
+      }
+      if (fromSibling > 0) {
+        postings.push({
+          accountCode: siblingCashAccount,
+          debitMicro: 0,
+          creditMicro: fromSibling,
+        });
+      }
     } else {
       // SELL: Verify sufficient virtual stock (never sell WPEA_Core via WPEA_Tactical!)
       const stockRow = db
@@ -345,6 +376,9 @@ export function validateCheckboxExecution(
       const costBasisSoldMicro =
         input.actualQty === stockRow.qty ? stockRow.book_micro : avgCostMicro * input.actualQty;
       const netProceedsMicro = grossMicro - input.actualFeeMicro;
+      if (netProceedsMicro <= 0) {
+        throw new Error("Les frais réels ne peuvent pas être supérieurs ou égaux au montant brut de la vente.");
+      }
       const realizedPnlMicro = grossMicro - costBasisSoldMicro;
 
       // Proceeds go to tactical cash (settled or unsettled if settlementDate > tradeDate)

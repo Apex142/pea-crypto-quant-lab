@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCryptoDb, withCryptoTransaction } from "@/lib/crypto/db/client";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
 import { runFullCryptoAnalysis } from "@/lib/crypto/analysis";
 import { SCIENCE_ENGINE_VERSION } from "@/lib/crypto/quant/science-engine";
 
@@ -16,6 +17,7 @@ export async function GET(req: Request) {
     const archive = url.searchParams.get("archive") === "1";
     if (!assetKey) return NextResponse.json({ error: "assetKey requis" }, { status: 400 });
 
+    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const result = runFullCryptoAnalysis(db, {
       assetKey,
@@ -52,6 +54,7 @@ export async function GET(req: Request) {
           now
         );
       });
+      await persistCryptoDbToCloud(db);
     }
 
     // Trim heavy arrays for transport

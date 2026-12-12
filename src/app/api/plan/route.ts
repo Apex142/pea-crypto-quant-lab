@@ -11,6 +11,7 @@ import {
   resolveIrreversibleTier,
 } from "@/lib/strategy/v6-engine";
 import { eurToMicro } from "@/lib/money";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 const PlanInputSchema = z.object({
   depositEur: z.number().min(0).max(150000),
@@ -22,9 +23,12 @@ const PlanInputSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     const body = PlanInputSchema.parse(await req.json());
-    const chosenProfile = body.strategyProfile ?? "SERENITE";
-    if (chosenProfile !== "SERENITE" && !body.riskAcknowledged) {
+    const chosenProfile = body.strategyProfile;
+    if (chosenProfile && chosenProfile !== "SERENITE" && !body.riskAcknowledged) {
       return NextResponse.json(
         {
           error:
@@ -50,7 +54,8 @@ export async function POST(req: NextRequest) {
 
     const signalSeries = getPriceSeries(db, "ESE.PA", 500);
     const regimeEval = evaluateRegimeSeries(signalSeries.map((s) => s.close));
-    const effectiveRegime = signalSeries.length >= 200 ? regimeEval.regime : "GREEN";
+    // Strictly respect Fail-Safe RED when history < 200 sessions (never override to GREEN!)
+    const effectiveRegime = regimeEval.regime;
 
     const wpeaClose = getLatestPrice(db, "WPEA.PA")?.close ?? 6.71;
     const cl2Close = getLatestPrice(db, "CL2.PA")?.close ?? 28.6;
@@ -58,16 +63,24 @@ export async function POST(req: NextRequest) {
     const cl2LimitMicro = eurToMicro(Number((cl2Close * 1.001).toFixed(4)));
 
     const depositMicro = eurToMicro(body.depositEur);
+    const depositReqId = `DEPOSIT_${cycleKey}_${depositMicro}`;
 
-    // Record deposit idempotently if > 0
+    // Check whether this exact deposit already exists before recording (prevents double-counting deposit_micro!)
+    let depositNewlyCreated = false;
     if (depositMicro > 0) {
-      recordDeposit(db, {
-        clientRequestId: `DEPOSIT_${cycleKey}_${depositMicro}`,
-        amountMicro: depositMicro,
-        tradeDate: today,
-        pocket: effectiveRegime === "RED" ? "TACTICAL" : "CORE",
-        description: `Versement mensuel PEA (${monthKey}) : ${body.depositEur.toFixed(2)} €`,
-      });
+      const alreadyRecorded = db
+        .prepare("SELECT id FROM ledger_entries WHERE client_request_id = ?")
+        .get(depositReqId);
+      if (!alreadyRecorded) {
+        recordDeposit(db, {
+          clientRequestId: depositReqId,
+          amountMicro: depositMicro,
+          tradeDate: today,
+          pocket: effectiveRegime === "RED" ? "TACTICAL" : "CORE",
+          description: `Versement mensuel PEA (${monthKey}) : ${body.depositEur.toFixed(2)} €`,
+        });
+        depositNewlyCreated = true;
+      }
     }
 
     const proj = getPortfolioProjection(db);
@@ -88,13 +101,18 @@ export async function POST(req: NextRequest) {
       .filter((p) => p.pocket === "LEGACY")
       .reduce((acc, p) => acc + p.bookValueMicro, 0);
 
+    // Never hide a negative pocket balance via Math.max(0, a) + Math.max(0, b)
+    const netSettledCash = Math.max(0, proj.cashCoreSettledMicro + proj.cashTacticalSettledMicro);
+    const cashCoreFreeMicro = Math.max(0, Math.min(netSettledCash, proj.cashCoreSettledMicro));
+    const cashTacticalFreeMicro = Math.max(0, netSettledCash - cashCoreFreeMicro);
+
     const plan = computeMonthlyPlan({
       tier: newTier,
       regime: effectiveRegime,
       phase0GatePassed: phase0Passed,
       depositMicro: 0, // Already credited into cashCoreSettled/cashTacticalSettled above!
-      cashCoreFreeMicro: Math.max(0, proj.cashCoreSettledMicro),
-      cashTacticalFreeMicro: Math.max(0, proj.cashTacticalSettledMicro),
+      cashCoreFreeMicro,
+      cashTacticalFreeMicro,
       wpeaValueMicro: wpeaPos,
       cl2ValueMicro: cl2Pos,
       legacyValueMicro: legacyPos,
@@ -107,7 +125,7 @@ export async function POST(req: NextRequest) {
 
     const manifestHash = computeManifestSha256({
       protocol: "V6.5",
-      strategyProfile: chosenProfile,
+      strategyProfile: chosenProfile ?? "PROTOCOL_V6",
       cycleKey,
       tier: newTier,
       regime: effectiveRegime,
@@ -142,7 +160,7 @@ export async function POST(req: NextRequest) {
                signal_ratio = ?, sma200_value = ?, rv20_value = ?, verdict_label = ?, summary = ?, manifest_hash = ?
            WHERE id = ?`
         ).run(
-          depositMicro,
+          depositNewlyCreated ? depositMicro : 0,
           effectiveRegime,
           newTier,
           regimeEval.ratio,
@@ -153,6 +171,12 @@ export async function POST(req: NextRequest) {
           manifestHash,
           cycleId
         );
+        // Cancel previous unexecuted PROPOSED orders for this cycle before inserting refreshed plan (prevents duplicate open orders!)
+        db.prepare(
+          `UPDATE proposed_orders
+           SET status = 'CANCELLED', skip_reason = 'Remplacé par nouveau calcul de plan mensuel', updated_at = ?
+           WHERE decision_cycle_id = ? AND status = 'PROPOSED' AND filled_qty = 0`
+        ).run(now, cycleId);
       } else {
         const cRes = db
           .prepare(

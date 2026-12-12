@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCryptoDb } from "@/lib/crypto/db/client";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
 import { executePaperOrder, resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
 import { buildScienceSnapshot, getAssetRow } from "@/lib/crypto/analysis";
 import { getCryptoBars } from "@/lib/crypto/providers/market";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +13,7 @@ const OrderSchema = z.object({
   action: z.literal("order"),
   clientRequestId: z.string().min(6).max(120),
   assetKey: z.string().min(3),
-  side: z.enum(["BUY", "SELL"]),
+  side: z.enum(["BUY", "SELL", "SHORT", "COVER"]),
   orderType: z.enum(["MARKET", "LIMIT"]).default("MARKET"),
   notionalUsd: z.number().positive().max(1_000_000),
   limitPriceUsd: z.number().positive().nullable().optional(),
@@ -25,12 +27,17 @@ const ResetSchema = z.object({ action: z.literal("reset"), capitalUsd: z.number(
 
 export async function POST(req: Request) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     const body = await req.json();
+    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
 
     if (body?.action === "reset") {
       const { capitalUsd } = ResetSchema.parse(body);
       resetPaperPortfolio(db, capitalUsd);
+      await persistCryptoDbToCloud(db);
       return NextResponse.json({ ok: true, message: `Portefeuille virtuel réinitialisé à ${capitalUsd} $.` });
     }
 
@@ -66,6 +73,7 @@ export async function POST(req: Request) {
       riskProfile: o.riskProfile,
       rationale: o.rationale,
     });
+    await persistCryptoDbToCloud(db);
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
     const msg =

@@ -8,6 +8,9 @@ import { getPaperPortfolioProjection } from "../execution/paper-engine";
 let cachedPool: Pool | null = null;
 let lastHydratedUpdatedAt: string | null = null;
 let lastCloudError: string | null = null;
+let hydrateInFlight: Promise<{ hydrated: boolean; provider: string; error?: string }> | null = null;
+
+const PG_SYNC_LOCK_KEY = 8421901;
 
 /**
  * Resolves Postgres connection string for Vercel Neon / Supabase integrations:
@@ -53,9 +56,9 @@ export function getCloudSyncDiagnostics() {
   const env = resolvePostgresEnv();
   return {
     configured: Boolean(env),
-    envKey: env?.envKey ?? null,
+    envKey: env ? "POSTGRES_CONFIGURED" : null,
     lastHydratedUpdatedAt,
-    lastError: lastCloudError,
+    lastError: lastCloudError ? "Erreur de synchronisation Postgres (voir logs serveur)." : null,
   };
 }
 
@@ -64,9 +67,10 @@ function getPool(): Pool | null {
   if (!env) return null;
   if (!cachedPool) {
     const isLocal = env.url.includes("localhost") || env.url.includes("127.0.0.1");
+    const allowSelfSigned = process.env.PG_SSL_ALLOW_SELF_SIGNED === "1";
     cachedPool = new Pool({
       connectionString: env.url,
-      ssl: isLocal ? false : { rejectUnauthorized: false },
+      ssl: isLocal ? false : { rejectUnauthorized: !allowSelfSigned },
       max: 3,
       idleTimeoutMillis: 15_000,
       connectionTimeoutMillis: 10_000,
@@ -119,11 +123,44 @@ async function ensurePgTables(pool: Pool): Promise<void> {
 }
 
 /**
+ * Bounded retention pruning before snapshotting so gzipped SQLite BYTEA stays fast on Vercel.
+ */
+function pruneCryptoRetention(db: Database.Database): void {
+  const rules: Array<{ table: string; keep: number }> = [
+    { table: "paper_equity_history", keep: 5000 },
+    { table: "paper_autopilot_logs", keep: 1000 },
+    { table: "crypto_news_items", keep: 1000 },
+    { table: "paper_ml_experiences", keep: 2500 },
+  ];
+  for (const r of rules) {
+    try {
+      db.prepare(
+        `DELETE FROM ${r.table} WHERE id NOT IN (SELECT id FROM ${r.table} ORDER BY id DESC LIMIT ?)`
+      ).run(r.keep);
+    } catch {
+      // ignore if table absent in minimal DB
+    }
+  }
+}
+
+/**
  * Hydrates /tmp/crypto-sim.db from Neon/Supabase Postgres whenever the remote snapshot
  * is newer than what this serverless container last loaded (or on cold start).
- * Safe no-op when running locally without POSTGRES_URL/DATABASE_URL.
+ * Uses an in-process mutex + atomic rename to prevent handle/file races across concurrent requests.
  */
 export async function hydrateCryptoDbFromCloud(): Promise<{
+  hydrated: boolean;
+  provider: string;
+  error?: string;
+}> {
+  if (hydrateInFlight) return hydrateInFlight;
+  hydrateInFlight = doHydrateCryptoDbFromCloud().finally(() => {
+    hydrateInFlight = null;
+  });
+  return hydrateInFlight;
+}
+
+async function doHydrateCryptoDbFromCloud(): Promise<{
   hydrated: boolean;
   provider: string;
   error?: string;
@@ -156,8 +193,9 @@ export async function hydrateCryptoDbFromCloud(): Promise<{
     if (res.rows[0]?.sqlite_gzip) {
       const dbPath = getCryptoDbPath();
       const raw = zlib.gunzipSync(res.rows[0].sqlite_gzip);
+      const tmpPath = `${dbPath}.hydrate-${process.pid}-${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, raw);
       resetCachedCryptoDbConnection();
-      // Remove stale WAL/SHM sidecars if present before replacing main DB file
       for (const suffix of ["-wal", "-shm"]) {
         if (fs.existsSync(dbPath + suffix)) {
           try {
@@ -167,7 +205,7 @@ export async function hydrateCryptoDbFromCloud(): Promise<{
           }
         }
       }
-      fs.writeFileSync(dbPath, raw);
+      fs.renameSync(tmpPath, dbPath);
       lastHydratedUpdatedAt = remoteTs;
       lastCloudError = null;
       return { hydrated: true, provider: "postgres_neon_supabase" };
@@ -184,9 +222,9 @@ export async function hydrateCryptoDbFromCloud(): Promise<{
 }
 
 /**
- * Persists a compressed WAL-safe SQLite snapshot + structured cycle & order rows
- * directly into Neon / Supabase Postgres so data survives Vercel serverless restarts
- * and can be inspected in the Neon/Supabase SQL Editor.
+ * Persists a compressed WAL-safe SQLite snapshot + deduplicated cycle & order rows
+ * into Neon / Supabase Postgres under a Postgres transaction advisory lock so concurrent
+ * serverless invocations serialize cleanly.
  */
 export async function persistCryptoDbToCloud(
   db?: Database.Database
@@ -197,9 +235,11 @@ export async function persistCryptoDbToCloud(
     return { synced: false, error: "POSTGRES_URL / DATABASE_URL non configurée" };
   }
 
+  const client = await pool.connect();
   try {
     await ensurePgTables(pool);
     const activeDb = db ?? getCryptoDb();
+    pruneCryptoRetention(activeDb);
     // Flush WAL into main file before snapshotting
     activeDb.pragma("wal_checkpoint(TRUNCATE)");
     const dbPath = getCryptoDbPath();
@@ -209,7 +249,10 @@ export async function persistCryptoDbToCloud(
     const proj = getPaperPortfolioProjection(activeDb);
     const profitUsd = Number((proj.totalEquityUsd - proj.initialVirtualEquityUsd).toFixed(2));
 
-    const snapRes = await pool.query<{ updated_at: Date | string }>(
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [PG_SYNC_LOCK_KEY]);
+
+    const snapRes = await client.query<{ updated_at: Date | string }>(
       `INSERT INTO crypto_sim_snapshots (id, sqlite_gzip, equity_usd, profit_usd, open_positions, updated_at)
        VALUES ('primary', $1, $2, $3, $4, NOW())
        ON CONFLICT (id) DO UPDATE SET
@@ -225,15 +268,18 @@ export async function persistCryptoDbToCloud(
       lastHydratedUpdatedAt = new Date(snapRes.rows[0].updated_at).toISOString();
     }
 
-    // Also mirror latest cycle & orders into readable Postgres tables for Supabase/Neon dashboards
+    // Mirror latest cycle idempotently (no duplicates on PATCH / repeated persist calls)
     const lastCycle = activeDb
       .prepare("SELECT * FROM paper_ai_agent_cycles ORDER BY id DESC LIMIT 1")
       .get() as Record<string, unknown> | undefined;
     if (lastCycle) {
-      await pool.query(
+      await client.query(
         `INSERT INTO crypto_cloud_cycles
          (local_cycle_id, run_at, brain_used, regime, orders_executed, equity_after_usd, profit_usd, profit_pct, mascot_line, market_thesis)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+         WHERE NOT EXISTS (
+           SELECT 1 FROM crypto_cloud_cycles WHERE local_cycle_id = $1 AND run_at = $2
+         )`,
         [
           lastCycle.id,
           lastCycle.run_at,
@@ -253,7 +299,7 @@ export async function persistCryptoDbToCloud(
       .prepare("SELECT * FROM paper_orders ORDER BY id DESC LIMIT 5")
       .all() as Array<Record<string, unknown>>;
     for (const o of recentOrders) {
-      await pool.query(
+      await client.query(
         `INSERT INTO crypto_cloud_orders
          (client_request_id, symbol, side, notional_usd, executed_price_usd, fee_usd, regime, rationale, executed_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -272,12 +318,20 @@ export async function persistCryptoDbToCloud(
       );
     }
 
+    await client.query("COMMIT");
     lastCloudError = null;
     return { synced: true, envKey: env.envKey };
   } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // ignore rollback errors
+    }
     const msg = err instanceof Error ? err.message : String(err);
     lastCloudError = msg;
     console.error("[cloud-sync] persist error:", msg);
     return { synced: false, envKey: env.envKey, error: msg };
+  } finally {
+    client.release();
   }
 }

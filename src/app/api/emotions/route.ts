@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb, withImmediateTransaction } from "@/lib/db/client";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 const EmotionSchema = z.object({
   fearScore: z.number().int().min(0).max(10),
@@ -9,14 +10,24 @@ const EmotionSchema = z.object({
   note: z.string().max(400).optional(),
 });
 
+function getIsoWeekKey(date: Date): string {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNum = Math.ceil((((d.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+}
+
 export async function POST(req: NextRequest) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     const body = EmotionSchema.parse(await req.json());
     const db = getDb();
     const now = new Date();
-    const startOfYear = new Date(now.getFullYear(), 0, 1);
-    const weekNum = Math.ceil(((now.getTime() - startOfYear.getTime()) / 86400000 + startOfYear.getDay() + 1) / 7);
-    const weekKey = `${now.getFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+    const weekKey = getIsoWeekKey(now);
     const reflection = Math.max(body.fearScore, body.euphoriaScore, body.impulseScore) >= 8 ? 1 : 0;
 
     withImmediateTransaction(db, () => {

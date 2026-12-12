@@ -22,6 +22,21 @@ import {
 
 export const dynamic = "force-dynamic";
 
+interface CachedHeavyAnalytics {
+  key: string;
+  computedAt: number;
+  intraMonth: {
+    wpea: ReturnType<typeof analyzeIntraMonth>;
+    cl2: ReturnType<typeof analyzeIntraMonth>;
+  };
+  walkForward5d: ReturnType<typeof evaluatePrequentialWalkForward>;
+  walkForward20d: ReturnType<typeof evaluatePrequentialWalkForward>;
+  arenaWorld: ReturnType<typeof runShadowMlArenaWalkForward>;
+  arenaCl2: ReturnType<typeof runShadowMlArenaWalkForward>;
+}
+
+let cachedAnalytics: CachedHeavyAnalytics | null = null;
+
 export async function GET() {
   try {
     const db = getDb();
@@ -58,10 +73,34 @@ export async function GET() {
     const cw8LongSeries = getPriceSeries(db, "CW8.PA", 4000);
     const cl2LongSeries = getPriceSeries(db, "CL2.PA", 4000);
     const todayIso = new Date().toISOString().slice(0, 10);
-    const intraMonth = {
-      wpea: analyzeIntraMonth("WPEA.PA", wpeaSeries.length >= 60 ? wpeaSeries : cw8LongSeries, todayIso),
-      cl2: analyzeIntraMonth("CL2.PA", cl2LongSeries.length >= 60 ? cl2LongSeries : cl2Series, todayIso),
-    };
+
+    const cacheKey = [
+      todayIso,
+      wpeaSeries.length,
+      wpeaSeries[wpeaSeries.length - 1]?.date ?? "",
+      cw8LongSeries.length,
+      cw8LongSeries[cw8LongSeries.length - 1]?.date ?? "",
+      cl2LongSeries.length,
+      cl2LongSeries[cl2LongSeries.length - 1]?.date ?? "",
+    ].join("|");
+
+    if (!cachedAnalytics || cachedAnalytics.key !== cacheKey || Date.now() - cachedAnalytics.computedAt > 60_000) {
+      const worldBase = cw8LongSeries.length >= 200 ? cw8LongSeries : wpeaSeries;
+      const worldArenaBase = cw8LongSeries.length >= 320 ? cw8LongSeries : wpeaSeries;
+      cachedAnalytics = {
+        key: cacheKey,
+        computedAt: Date.now(),
+        intraMonth: {
+          wpea: analyzeIntraMonth("WPEA.PA", wpeaSeries.length >= 60 ? wpeaSeries : cw8LongSeries, todayIso),
+          cl2: analyzeIntraMonth("CL2.PA", cl2LongSeries.length >= 60 ? cl2LongSeries : cl2Series, todayIso),
+        },
+        walkForward5d: evaluatePrequentialWalkForward(worldBase, 5),
+        walkForward20d: evaluatePrequentialWalkForward(worldBase, 20),
+        arenaWorld: runShadowMlArenaWalkForward("CW8/WPEA", worldArenaBase),
+        arenaCl2: runShadowMlArenaWalkForward("CL2.PA", cl2LongSeries),
+      };
+    }
+    const intraMonth = cachedAnalytics.intraMonth;
 
     const proposedOrders = db
       .prepare(
@@ -158,7 +197,7 @@ export async function GET() {
 
     const canaries = computeSmartMoneyCanaries(seriesByTicker);
     const momentumRanking = computePeaMomentumRanking(seriesByTicker);
-    const vixCanary = canaries.find((c) => c.id === "vix");
+    const vixCanary = canaries.find((c) => c.id === "vix_term");
     const vixNow = latestPrices["^VIX"]?.close;
     const vix3mNow = latestPrices["^VIX3M"]?.close;
     // Use the exact same common-date aligned VIX/VIX3M ratio across Cockpit & Charts (zero mismatch!)
@@ -222,10 +261,10 @@ export async function GET() {
         dailyBanner,
       },
       calibration: {
-        walkForward5d: evaluatePrequentialWalkForward(cw8LongSeries.length >= 200 ? cw8LongSeries : wpeaSeries, 5),
-        walkForward20d: evaluatePrequentialWalkForward(cw8LongSeries.length >= 200 ? cw8LongSeries : wpeaSeries, 20),
-        arenaWorld: runShadowMlArenaWalkForward("CW8/WPEA", cw8LongSeries.length >= 320 ? cw8LongSeries : wpeaSeries),
-        arenaCl2: runShadowMlArenaWalkForward("CL2.PA", cl2LongSeries),
+        walkForward5d: cachedAnalytics.walkForward5d,
+        walkForward20d: cachedAnalytics.walkForward20d,
+        arenaWorld: cachedAnalytics.arenaWorld,
+        arenaCl2: cachedAnalytics.arenaCl2,
         liveProspective: getLiveProspectiveSummary(db),
       },
       projection,

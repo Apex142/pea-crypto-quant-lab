@@ -230,13 +230,14 @@ function sigmoid(z: number): number {
 }
 
 function normalCdf(x: number): number {
-  // Abramowitz & Stegun fast erf approximation
-  const t = 1 / (1 + 0.2316419 * Math.abs(x / Math.SQRT2));
-  const d = 0.39894228 * Math.exp((-x * x) / 2);
+  // Abramowitz & Stegun 26.2.17 standard normal CDF approximation (error < 7.5e-8)
+  const absX = Math.abs(x);
+  const t = 1 / (1 + 0.2316419 * absX);
+  const d = 0.3989422804014327 * Math.exp((-absX * absX) / 2);
   const p =
     d *
     t *
-    (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
   return x >= 0 ? 1 - p : p;
 }
 
@@ -466,9 +467,15 @@ export function recordLiveForecastSnapshots(
 
   let inserted = 0;
   withImmediateTransaction(db, () => {
-    const horizons: Array<{ h: 5 | 20; pt: (typeof future)[number]; scale: number }> = [
-      { h: 5, pt: future[4], scale: params.volScale5 },
-      { h: 20, pt: future[19], scale: params.volScale20 },
+    const horizons: Array<{
+      h: 5 | 10 | 20;
+      pt: (typeof future)[number];
+      scale: number;
+      includeDrop3: boolean;
+    }> = [
+      { h: 5, pt: future[4], scale: params.volScale5, includeDrop3: false },
+      { h: 10, pt: future[9], scale: params.volScale5, includeDrop3: true },
+      { h: 20, pt: future[19], scale: params.volScale20, includeDrop3: false },
     ];
     for (const item of horizons) {
       const hash = crypto
@@ -488,9 +495,9 @@ export function recordLiveForecastSnapshots(
         item.pt.p90 ?? params.analysis.currentPrice,
         params.analysis.limitAnalysis.targetLimitPrice,
         params.analysis.limitAnalysis.hitProbability,
-        params.probDrop3Mech,
-        params.probDrop3Ml,
-        params.probDrop3Codex,
+        item.includeDrop3 ? params.probDrop3Mech : null,
+        item.includeDrop3 ? params.probDrop3Ml : null,
+        item.includeDrop3 ? params.probDrop3Codex : null,
         hash,
         now
       );

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb, withImmediateTransaction } from "@/lib/db/client";
 import { eurToMicro } from "@/lib/money";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 const SettingsSchema = z.object({
   fredApiKey: z.string().max(128).optional(),
@@ -11,6 +12,9 @@ const SettingsSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     const body = SettingsSchema.parse(await req.json());
     const db = getDb();
     const now = new Date().toISOString();

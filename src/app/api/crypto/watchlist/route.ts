@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCryptoDb, withCryptoTransaction } from "@/lib/crypto/db/client";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
 import {
   fetchCryptoDailyBars,
   syncCryptoDerivatives,
   upsertCryptoAssetAndWatchlist,
   upsertCryptoBars,
 } from "@/lib/crypto/providers/market";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +32,11 @@ const RemoveSchema = z.object({ action: z.literal("remove"), assetKey: z.string(
 
 export async function POST(req: Request) {
   try {
+    const auth = verifyMutationRequest(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+
     const body = await req.json();
+    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
 
     if (body?.action === "remove") {
@@ -38,6 +44,7 @@ export async function POST(req: Request) {
       withCryptoTransaction(db, () => {
         db.prepare("DELETE FROM crypto_watchlist WHERE asset_key = ?").run(assetKey);
       });
+      await persistCryptoDbToCloud(db);
       return NextResponse.json({ ok: true });
     }
 
@@ -52,6 +59,7 @@ export async function POST(req: Request) {
     });
     const inserted = upsertCryptoBars(db, item.assetKey, "1d", bars);
     await syncCryptoDerivatives(db, item.assetKey, item.binanceSymbol);
+    await persistCryptoDbToCloud(db);
     return NextResponse.json({ ok: true, barsInserted: inserted, source: bars[0]?.source ?? null });
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur watchlist" }, { status: 400 });

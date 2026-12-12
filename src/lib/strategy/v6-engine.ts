@@ -161,7 +161,7 @@ export function evaluateRegimeSeries(
     let rvStateHigh = false;
     let highCount = 0;
     let lowCount = 0;
-    for (let idx = Math.max(20, closes.length - 30); idx < closes.length; idx++) {
+    for (let idx = 20; idx < closes.length; idx++) {
       const rv = computeRvAt(idx);
       rv20Annualized = rv;
       if (rv >= rvHigh) {
@@ -506,20 +506,20 @@ export function computeMonthlyPlan(input: LexicographicAllocationInput): Lexicog
     };
   }
 
-  // Lexicographic sort: 1) maximize investedMicro (within 5% bucket or exact), 2) minimize weightError, 3) tieRank
-  // Note: to avoid a tiny 2 EUR difference in invested amount overriding a huge 40% weight error when both invest ~100%,
-  // we compare invested amount rounded to nearest 20 EUR block OR exact if one is partial vs full.
+  // Strict transitive lexicographic selection:
+  // 1) Keep candidates within shareTol of the maximum invested amount
+  // 2) Among near-optimal invested candidates, minimize weightError, then maximize investedMicro, then tieRank
   const shareTol = Math.max(eurToMicro(35), input.cl2LimitPriceMicro);
-  candidates.sort((a, b) => {
-    const invDiff = b.investedMicro - a.investedMicro;
-    if (Math.abs(invDiff) > shareTol) return invDiff;
+  const maxInvested = Math.max(...candidates.map((c) => c.investedMicro));
+  const nearMax = candidates.filter((c) => maxInvested - c.investedMicro <= shareTol);
+  nearMax.sort((a, b) => {
     const errDiff = a.weightError - b.weightError;
     if (Math.abs(errDiff) > 1e-6) return errDiff;
-    if (invDiff !== 0) return invDiff;
+    if (b.investedMicro !== a.investedMicro) return b.investedMicro - a.investedMicro;
     return a.tieRank - b.tieRank;
   });
 
-  const best = candidates[0];
+  const best = nearMax[0];
   const effectiveGrossLabel = (1 + effectiveCl2Weight).toFixed(2);
   return {
     orders: best.orders,

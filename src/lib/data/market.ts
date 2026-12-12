@@ -311,6 +311,7 @@ export function getLatestPrice(db: Database.Database, ticker: string): { date: s
 export async function loadAlignedBacktestBars(db: Database.Database): Promise<{
   bars: DailyBar[];
   sourceNote: string;
+  isSyntheticFallback: boolean;
 }> {
   const longTickers = ["CL2.PA", "LQQ.PA", "CW8.PA", "ESE.PA", "WPEA.PA"];
   const cl2Count = (
@@ -323,10 +324,23 @@ export async function loadAlignedBacktestBars(db: Database.Database): Promise<{
         try {
           const bars = await fetchYahooFullDailyHistory(t);
           if (bars.length > 0) {
+            const stmt = db.prepare(
+              `INSERT INTO price_history (ticker, date, open, high, low, close, volume, currency, source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(ticker, date) DO UPDATE SET
+                 open = excluded.open,
+                 high = excluded.high,
+                 low = excluded.low,
+                 close = excluded.close,
+                 volume = excluded.volume,
+                 source = excluded.source`
+            );
             withImmediateTransaction(db, () => {
               db.prepare("DELETE FROM price_history WHERE ticker = ?").run(t);
+              for (const b of bars) {
+                stmt.run(t, b.date, b.open, b.high, b.low, b.close, b.volume, b.currency, b.source);
+              }
             });
-            upsertPriceHistory(db, t, bars);
           }
         } catch {
           // Will fallback below if offline
@@ -379,6 +393,7 @@ export async function loadAlignedBacktestBars(db: Database.Database): Promise<{
     return {
       bars,
       sourceNote: `Données réelles Euronext Paris (${bars[0].date} → ${bars[bars.length - 1].date}, ${bars.length} séances ; WPEA pré-2024 réconcilié sur CW8).`,
+      isSyntheticFallback: false,
     };
   }
 
@@ -412,5 +427,6 @@ export async function loadAlignedBacktestBars(db: Database.Database): Promise<{
   return {
     bars: fallback,
     sourceNote: "Jeu de données synthétique hors-ligne (synchronisez le marché pour utiliser l'historique réel Euronext).",
+    isSyntheticFallback: true,
   };
 }

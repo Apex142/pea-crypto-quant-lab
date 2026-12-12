@@ -1,18 +1,31 @@
+import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db/client";
 import { getLatestPrice, getPriceSeries } from "@/lib/data/market";
 import { evaluateRegimeSeries } from "@/lib/strategy/v6-engine";
 import { computeLogicalSchedule } from "@/lib/strategy/schedule";
 import { runHardenedCodexCommittee } from "@/lib/ai/codex-runner";
+import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 
-export async function POST() {
+export async function POST(req: Request) {
+  const auth = verifyMutationRequest(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
+  }
+
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     async start(controller) {
+      let closed = false;
       const send = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          closed = true;
+        }
       };
 
       try {
@@ -68,8 +81,8 @@ export async function POST() {
           .all() as Array<{ event_type: string; event_timestamp_utc: string; title: string }>;
         const vix = getLatestPrice(db, "^VIX")?.close ?? null;
         const vix3m = getLatestPrice(db, "^VIX3M")?.close ?? null;
-        const wpeaPrice = getLatestPrice(db, "WPEA.PA")?.close ?? 6.98;
-        const cl2Price = getLatestPrice(db, "CL2.PA")?.close ?? 31.28;
+        const wpeaPrice = getLatestPrice(db, "WPEA.PA")?.close ?? 6.71;
+        const cl2Price = getLatestPrice(db, "CL2.PA")?.close ?? 28.6;
         const todayIso = new Date().toISOString().slice(0, 10);
         const sched = computeLogicalSchedule({
           todayIso,
@@ -110,7 +123,12 @@ export async function POST() {
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur Comité IA Codex" });
       } finally {
-        controller.close();
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // ignore
+        }
       }
     },
   });

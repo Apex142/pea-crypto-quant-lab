@@ -315,7 +315,7 @@ export function evaluateMaturedMlExperiences(
   const openDirs = new Map<string, "LONG" | "SHORT">();
   try {
     const posRows = db
-      .prepare("SELECT asset_key, direction FROM paper_positions WHERE quantity > 0")
+      .prepare("SELECT asset_key, direction FROM paper_positions WHERE qty_atomic != '0'")
       .all() as Array<{ asset_key: string; direction: string }>;
     for (const p of posRows) {
       openDirs.set(p.asset_key, p.direction === "SHORT" ? "SHORT" : "LONG");
@@ -411,6 +411,7 @@ interface TrainingSample {
   x: number[];
   yClass: 0 | 1 | 2; // 0=LONG, 1=FLAT, 2=SHORT
   tsMs: number;
+  evaluatedAtMs: number;
   weight: number;
 }
 
@@ -549,19 +550,20 @@ function evaluateOosMetrics(
 
 /**
  * Trains the 3-class Softmax Online ML model with:
- * - Purged chronological walk-forward split (70% train / 60-min embargo / 30% OOS test)
+ * - Rolling window of the 600 MOST RECENT evaluated experiences (never frozen on oldest rows)
+ * - Purged chronological walk-forward split (70% train | max(60m, actual eval horizon) embargo | 30% OOS)
  * - Exponential time-decay weighting (7-day half-life)
  * - Multiclass Brier Score, Brier Skill Score vs baseline, Log-Loss & ECE OOS
- * - Automatic Anti-Overfitting Promotion Gate (SHADOW until statistically beating baseline OOS)
+ * - Automatic Anti-Overfitting Promotion Gate (SHADOW until statistically beating baseline OOS across >= 8 distinct cycles)
  */
 export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary {
   const totalRow = db.prepare("SELECT COUNT(*) AS c FROM paper_ml_experiences").get() as { c: number };
-  const evalRows = db
+  const evalRowsDesc = db
     .prepare(
-      `SELECT id, symbol, decision_action, features_json, outcome_label, mistake_type, realized_return_pct, lesson_note, created_at
+      `SELECT id, symbol, decision_action, features_json, outcome_label, mistake_type, realized_return_pct, lesson_note, created_at, evaluated_at
        FROM paper_ml_experiences
        WHERE evaluated_at IS NOT NULL AND realized_return_pct IS NOT NULL
-       ORDER BY created_at ASC, id ASC
+       ORDER BY created_at DESC, id DESC
        LIMIT 600`
     )
     .all() as Array<{
@@ -574,7 +576,10 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     realized_return_pct: number;
     lesson_note: string | null;
     created_at: string;
+    evaluated_at: string | null;
   }>;
+  // Restore chronological ascending order over the rolling window of latest 600 experiences
+  const evalRows = evalRowsDesc.reverse();
 
   const nowMs = Date.now();
   const samples: TrainingSample[] = [];
@@ -582,12 +587,16 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     try {
       const feat = JSON.parse(r.features_json) as MlFeatureVector;
       const tsMs = new Date(r.created_at).getTime();
-      const ageDays = Math.max(0, (nowMs - (Number.isFinite(tsMs) ? tsMs : nowMs)) / (24 * 3600 * 1000));
+      const safeTs = Number.isFinite(tsMs) ? tsMs : nowMs;
+      const evalMsRaw = r.evaluated_at ? new Date(r.evaluated_at).getTime() : safeTs;
+      const safeEvalMs = Number.isFinite(evalMsRaw) ? evalMsRaw : safeTs;
+      const ageDays = Math.max(0, (nowMs - safeTs) / (24 * 3600 * 1000));
       const decayWeight = Math.exp((-Math.LN2 * ageDays) / HALF_LIFE_DAYS);
       samples.push({
         x: vectorizeFeatures(feat),
         yClass: computeDirectionalClass(r.realized_return_pct),
-        tsMs: Number.isFinite(tsMs) ? tsMs : nowMs,
+        tsMs: safeTs,
+        evaluatedAtMs: safeEvalMs,
         weight: Math.max(0.05, decayWeight),
       });
     } catch {
@@ -595,7 +604,10 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     }
   }
 
-  // 1. Purged Walk-Forward Validation (70% train | 60-min embargo | 30% OOS test)
+  // Count distinct 5-minute time buckets so 6 correlated coins logged in a single cycle cannot inflate sample independence
+  const distinctTimeBuckets = new Set(samples.map((s) => Math.floor(s.tsMs / (5 * 60_000)))).size;
+
+  // 1. Purged Walk-Forward Validation (70% train | dynamic embargo >= 60m | 30% OOS test)
   let oosMetrics: OnlineMlOosMetrics = {
     oosSamples: 0,
     purgedCount: 0,
@@ -612,8 +624,10 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     const oosSlice = samples.slice(splitIdx);
     const oosStartTs = oosSlice[0]?.tsMs ?? nowMs;
     const rawTrainSlice = samples.slice(0, splitIdx);
-    // Purge any training sample whose 60-minute horizon overlaps with OOS start
-    const purgedTrainSlice = rawTrainSlice.filter((s) => s.tsMs + EMBARGO_MS <= oosStartTs);
+    // Purge any training sample whose evaluation horizon (max of 60m or actual evaluated_at) overlaps OOS start
+    const purgedTrainSlice = rawTrainSlice.filter(
+      (s) => Math.max(s.tsMs + EMBARGO_MS, s.evaluatedAtMs) <= oosStartTs
+    );
     const purgedCount = rawTrainSlice.length - purgedTrainSlice.length;
 
     // Empirical class frequency baseline from training window only (zero leakage!)
@@ -634,13 +648,19 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
   // 2. Anti-Overfitting Promotion Gate
   const minTrain = 24;
   const minOos = 8;
+  const minDistinctCycles = 8;
   const minSkill = 0.02;
   const maxEce = 0.22;
 
   let promotionStatus: "SHADOW" | "ACTIVE" = "SHADOW";
-  let promotionReason = `Mode SHADOW (anti-surapprentissage) : ${samples.length}/${minTrain} expériences évaluées.`;
+  let promotionReason = `Mode SHADOW (anti-surapprentissage) : ${samples.length}/${minTrain} expériences évaluées (${distinctTimeBuckets}/${minDistinctCycles} cycles indépendants).`;
 
-  if (samples.length >= minTrain && oosMetrics.oosSamples >= minOos && oosMetrics.brierSkillScore !== null) {
+  if (
+    samples.length >= minTrain &&
+    distinctTimeBuckets >= minDistinctCycles &&
+    oosMetrics.oosSamples >= minOos &&
+    oosMetrics.brierSkillScore !== null
+  ) {
     if (oosMetrics.brierSkillScore > minSkill && (oosMetrics.eceOos ?? 1) <= maxEce) {
       promotionStatus = "ACTIVE";
       promotionReason = `ML PROMU ACTIF : Brier Skill OOS +${(oosMetrics.brierSkillScore * 100).toFixed(1)} % vs baseline (ECE ${((oosMetrics.eceOos ?? 0) * 100).toFixed(1)} %, ${oosMetrics.oosSamples} pts OOS purgés).`;
@@ -679,14 +699,20 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
       const pFit = predictWithParams(x, finalFit.W, finalFit.B);
       const pLong = Number((0.75 * pPrior.pLong + 0.25 * pFit.pLong).toFixed(4));
       const pFlat = Number((0.75 * pPrior.pFlat + 0.25 * pFit.pFlat).toFixed(4));
-      const pShort = Number((Math.max(0, 1 - pLong - pFlat)).toFixed(4));
+      const pShort = Number(Math.max(0, 1 - pLong - pFlat).toFixed(4));
+      const blendedEntropy =
+        -(
+          pLong * Math.log(Math.max(1e-9, pLong)) +
+          pFlat * Math.log(Math.max(1e-9, pFlat)) +
+          pShort * Math.log(Math.max(1e-9, pShort))
+        ) / Math.log(3);
       return {
         pLong,
         pFlat,
         pShort,
         edgeLong: Number((pLong - pShort).toFixed(4)),
         edgeShort: Number((pShort - pLong).toFixed(4)),
-        entropy: pFit.entropy,
+        entropy: Number(clip(blendedEntropy, 0, 1).toFixed(4)),
       };
     }
     return predictWithParams(x, finalFit.W, finalFit.B);
