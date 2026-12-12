@@ -98,28 +98,29 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
     safeFetch(`https://data-api.binance.vision/api/v3/klines?symbol=${q.binanceSymbol}&interval=15m&limit=40`),
   ]);
 
-  const k4 = res4h?.ok ? ((await res4h.json().catch(() => [])) as Array<Array<string | number>>) : [];
-  const k1 = res1h?.ok ? ((await res1h.json().catch(() => [])) as Array<Array<string | number>>) : [];
-  const k15 = res15m?.ok ? ((await res15m.json().catch(() => [])) as Array<Array<string | number>>) : [];
-  if (!Array.isArray(k4) || !Array.isArray(k1) || k4.length < 20 || k1.length < 10) {
+  const nowMs = Date.now() - 1000;
+  const onlyClosed = (raw: unknown): Array<Array<string | number>> =>
+    Array.isArray(raw) ? (raw as Array<Array<string | number>>).filter((c) => Number(c?.[6]) > 0 && Number(c[6]) < nowMs) : [];
+  const k4 = res4h?.ok ? onlyClosed(await res4h.json().catch(() => [])) : [];
+  const k1 = res1h?.ok ? onlyClosed(await res1h.json().catch(() => [])) : [];
+  const k15 = res15m?.ok ? onlyClosed(await res15m.json().catch(() => [])) : [];
+  if (k4.length < 20 || k1.length < 10) {
     return {
-      assetKey: q.assetKey, symbol: q.symbol, binanceSymbol: q.binanceSymbol, priceUsd: q.priceUsd,
-      change24hPct: q.change24hPct, quoteVolume24hUsd: q.quoteVolume24hUsd, rvol1h: 1, rsi15m: 50,
-      aboveVwap15m: false, atr4hPct: Math.max(2, q.range24hPct * 0.5), aboveEma50_4h: false,
-      breakout4h: false, breakdown4h: false, chandelierStop4h: Number((q.priceUsd * 0.92).toPrecision(6)),
-      chandelierShortStop4h: Number((q.priceUsd * 1.08).toPrecision(6)), explosiveScore: 0, shortScore: 0,
-      takerBuyPressure: 0, action: "AVOID", reason: "Historique 4h/1h insuffisant ou timeout — exclu par sécurité.",
+      assetKey: q.assetKey, symbol: q.symbol, binanceSymbol: q.binanceSymbol, priceUsd: q.priceUsd, change24hPct: q.change24hPct,
+      quoteVolume24hUsd: q.quoteVolume24hUsd, rvol1h: 1, rsi15m: 50, aboveVwap15m: false, atr4hPct: Math.max(2, q.range24hPct * 0.5),
+      aboveEma50_4h: false, breakout4h: false, breakdown4h: false, chandelierStop4h: Number((q.priceUsd * 0.92).toPrecision(6)),
+      chandelierShortStop4h: Number((q.priceUsd * 1.08).toPrecision(6)), explosiveScore: 0, shortScore: 0, takerBuyPressure: 0,
+      action: "AVOID", reason: "Historique 4h/1h insuffisant ou timeout — exclu par sécurité.",
     };
   }
-  const closes4 = k4.map((c) => Number(c[4]));
-  const highs4 = k4.map((c) => Number(c[2]));
-  const lows4 = k4.map((c) => Number(c[3]));
-
+  const closes4 = k4.map((c) => Number(c[4])); const highs4 = k4.map((c) => Number(c[2])); const lows4 = k4.map((c) => Number(c[3]));
   let rsi15m = 50; let aboveVwap15m = q.change24hPct >= 0; let return15mPct = 0;
-  if (Array.isArray(k15) && k15.length >= 20) {
+  if (k15.length >= 20) {
     const c15 = k15.map((c) => Number(c[4]));
-    const prev15 = c15[c15.length - 2] ?? q.priceUsd;
-    return15mPct = prev15 > 0 ? Number((((q.priceUsd - prev15) / prev15) * 100).toFixed(2)) : 0;
+    const last15 = c15[c15.length - 1] ?? q.priceUsd; const prev15 = c15[c15.length - 2] ?? last15;
+    const barRet15 = prev15 > 0 ? ((last15 - prev15) / prev15) * 100 : 0;
+    const liveRet15 = last15 > 0 ? ((q.priceUsd - last15) / last15) * 100 : 0;
+    return15mPct = Number((liveRet15 < 0 ? Math.min(barRet15, liveRet15) : barRet15).toFixed(2));
     let gains = 0; let losses = 0;
     for (let i = c15.length - 14; i < c15.length; i++) {
       const diff = c15[i] - c15[i - 1];
@@ -147,14 +148,14 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
   atr /= Math.max(1, closes4.length - atrStart);
   const atr4hPct = q.priceUsd > 0 ? (atr / q.priceUsd) * 100 : 3;
 
-  const donchianHigh20 = highs4.slice(-21, -1).length ? Math.max(...highs4.slice(-21, -1)) : q.high24h;
-  const donchianLow20 = lows4.slice(-21, -1).length ? Math.min(...lows4.slice(-21, -1)) : q.low24h;
+  const donchianHigh20 = highs4.slice(-20).length ? Math.max(...highs4.slice(-20)) : q.high24h;
+  const donchianLow20 = lows4.slice(-20).length ? Math.min(...lows4.slice(-20)) : q.low24h;
   const chandelierStop4h = Math.max(q.priceUsd * 0.78, Math.min(q.priceUsd * 0.96, Math.max(...highs4.slice(-22)) - 2.6 * atr));
   const chandelierShortStop4h = Math.min(q.priceUsd * 1.22, Math.max(q.priceUsd * 1.04, Math.min(...lows4.slice(-22)) + 2.6 * atr));
 
   const vols1 = k1.map((c) => Number(c[5]));
-  const lastVol1 = vols1[vols1.length - 2] ?? vols1[vols1.length - 1] ?? 0;
-  const avgVol20 = vols1.slice(-22, -2).reduce((a, b) => a + b, 0) / Math.max(1, vols1.slice(-22, -2).length);
+  const lastVol1 = vols1[vols1.length - 1] ?? 0;
+  const avgVol20 = vols1.slice(-21, -1).reduce((a, b) => a + b, 0) / Math.max(1, vols1.slice(-21, -1).length);
   const rvol1h = avgVol20 > 0 ? lastVol1 / avgVol20 : 1;
   const recent1h = k1.slice(-3);
   const qVolSum = recent1h.reduce((s, c) => s + Number(c[7] ?? 0), 0);
