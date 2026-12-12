@@ -12,7 +12,8 @@
     "lint": "next lint",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:lines": "node scripts/check-solid-lines.mjs"
   },
   "dependencies": {
     "@types/pg": "^8.23.1",

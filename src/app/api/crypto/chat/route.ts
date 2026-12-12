@@ -7,18 +7,11 @@ import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 import { trainOnlineMlModel } from "@/lib/crypto/quant/online-ml";
+import { generateWithActiveGemini } from "@/lib/crypto/ai/brains/gemini-discovery";
+import { resolveCodexExecutable } from "@/lib/crypto/ai/brains/codex-resolver";
 import { sanitizeFenceText, verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
-
-function resolveCodex(args: string[]): { command: string; args: string[] } {
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
-    const js = path.join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
-    if (fs.existsSync(js)) return { command: process.execPath, args: [js, ...args] };
-  }
-  return { command: "codex", args };
-}
 
 export async function POST(req: Request) {
   try {
@@ -45,6 +38,7 @@ export async function POST(req: Request) {
       positions: proj.positions.map((p) => `${p.symbol} ${p.direction} (${p.unrealizedPnlPct}%, stop ${p.stopLossUsd ?? "—"})`),
       mlRecorded: ml.totalRecorded,
       mlStatus: ml.promotionStatus,
+      banditArm: ml.bandit?.recommendedArm ?? "AUTO",
       mlMistakes: ml.recentMistakes.slice(0, 3).map((m) => m.lesson),
       lastCycle: lastCycle ?? null,
     };
@@ -63,22 +57,14 @@ ${safeUserMsg}
     const geminiKey = process.env.GEMINI_API_KEY?.trim();
     if (geminiKey) {
       try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: prompt }] }],
-              generationConfig: { temperature: 0.4, maxOutputTokens: 200 },
-            }),
-            signal: AbortSignal.timeout(15_000),
-          }
-        );
-        if (res.ok) {
-          const j = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-          reply = (j.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim().slice(0, 500);
-        }
+        const res = await generateWithActiveGemini({
+          apiKey: geminiKey,
+          prompt,
+          temperature: 0.4,
+          maxOutputTokens: 200,
+          timeoutMs: 14_000,
+        });
+        reply = res.text.slice(0, 500);
       } catch {
         // fall through to local Codex or deterministic summary
       }
@@ -89,13 +75,8 @@ ${safeUserMsg}
         const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nova-chat-"));
         const outPath = path.join(tmp, "reply.txt");
         try {
-          const inv = resolveCodex([
+          const inv = resolveCodexExecutable([
             "exec",
-            "--ignore-user-config",
-            "-m",
-            "gpt-5.6-sol",
-            "-c",
-            'model_reasoning_effort="low"',
             "--skip-git-repo-check",
             "-s",
             "read-only",
@@ -136,7 +117,7 @@ ${safeUserMsg}
 
     if (!reply) {
       const profit = (proj.totalEquityUsd - proj.initialVirtualEquityUsd).toFixed(2);
-      reply = `Ton portefeuille simulé est à ${proj.totalEquityUsd.toFixed(2)} $ (${Number(profit) >= 0 ? "+" : ""}${profit} $), avec ${proj.positions.length} position(s) ouverte(s) et ${ml.totalRecorded} décisions archivées pour le ML (${ml.promotionStatus}).`;
+      reply = `Ton portefeuille simulé est à ${proj.totalEquityUsd.toFixed(2)} $ (${Number(profit) >= 0 ? "+" : ""}${profit} $), avec ${proj.positions.length} position(s) ouverte(s), Bandit ${ml.bandit?.recommendedArm ?? "AUTO"} et ${ml.totalRecorded} décisions archivées pour le ML (${ml.promotionStatus}).`;
     }
 
     return NextResponse.json({ reply });

@@ -1,4 +1,5 @@
 import fs from "fs";
+import path from "path";
 import zlib from "zlib";
 import { Pool } from "pg";
 import Database from "better-sqlite3";
@@ -192,6 +193,7 @@ async function doHydrateCryptoDbFromCloud(): Promise<{
     );
     if (res.rows[0]?.sqlite_gzip) {
       const dbPath = getCryptoDbPath();
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
       const raw = zlib.gunzipSync(res.rows[0].sqlite_gzip);
       const tmpPath = `${dbPath}.hydrate-${process.pid}-${Date.now()}.tmp`;
       fs.writeFileSync(tmpPath, raw);

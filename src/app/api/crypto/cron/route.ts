@@ -39,11 +39,14 @@ export async function GET(req: Request) {
 
     if (!force && control.lastRunAt) {
       const elapsedMin = (Date.now() - new Date(control.lastRunAt).getTime()) / 60_000;
-      if (Number.isFinite(elapsedMin) && elapsedMin < Math.max(1, control.cadenceMin - 0.4)) {
+      const minWait = Math.max(1, control.cadenceMin - 1.2);
+      if (Number.isFinite(elapsedMin) && elapsedMin < minWait) {
+        const nextRunAt = new Date(new Date(control.lastRunAt).getTime() + control.cadenceMin * 60_000).toISOString();
         return NextResponse.json({
           ok: true,
           skipped: true,
           reason: `Cadence respectée (${elapsedMin.toFixed(1)} min < ${control.cadenceMin} min).`,
+          nextRunAt,
           control,
           hydration,
         });
@@ -55,14 +58,18 @@ export async function GET(req: Request) {
         ? "QUANT"
         : process.env.GEMINI_API_KEY?.trim()
         ? "GEMINI"
-        : "QUANT";
+        : control.brain === "CODEX"
+        ? "CODEX"
+        : "AUTO";
 
     const report = await runAutonomousAiTradingCycle(db, { preferredBrain });
+    const nowIso = new Date().toISOString();
     const updatedControl = setAutonomousControlState(db, {
-      lastRunAt: new Date().toISOString(),
+      lastRunAt: nowIso,
       lastSignals: report.signals,
     });
     const persisted = await persistCryptoDbToCloud(db);
+    const nextRunAt = new Date(Date.now() + updatedControl.cadenceMin * 60_000).toISOString();
 
     return NextResponse.json({
       ok: true,
@@ -70,6 +77,7 @@ export async function GET(req: Request) {
       hydration,
       persisted,
       control: updatedControl,
+      nextRunAt,
       cycleId: report.cycleId,
       brainUsed: report.brainUsed,
       regime: report.regime,

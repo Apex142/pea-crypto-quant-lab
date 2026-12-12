@@ -6,6 +6,7 @@ import path from "path";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import { withImmediateTransaction } from "../db/client";
+import { resolveCodexExecutable } from "../crypto/ai/brains/codex-resolver";
 
 const ALLOWED_MODELS = new Set(["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]);
 
@@ -161,14 +162,7 @@ const COMMITTEE_JSON_SCHEMA = {
 };
 
 function resolveCodexInvocation(codexArgs: string[]): { command: string; args: string[] } {
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
-    const npmCodexJs = path.join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
-    if (fs.existsSync(npmCodexJs)) {
-      return { command: process.execPath, args: [npmCodexJs, ...codexArgs] };
-    }
-  }
-  return { command: "codex", args: codexArgs };
+  return resolveCodexExecutable(codexArgs);
 }
 
 function loadMarkdownBundle(): { text: string; sha256: string; count: number } {
