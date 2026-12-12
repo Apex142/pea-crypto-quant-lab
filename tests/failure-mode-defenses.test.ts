@@ -247,7 +247,10 @@ describe("Failure-Mode Institutional Defenses (F1-F6 + TSMOM + Carver Buffer)", 
     expect(trap.squeezeState).toBe("LONG_CROWD_TRAP");
     expect(trap.squeezeLongBonus).toBeLessThan(0);
 
+    const missing = classifySqueezeSignal({ priceChg24hPct: 4.0, oiChange4hPct: 5.0, fundingPct: null });
+    expect(missing.squeezeState).toBe("NEUTRAL");
+
     const alpha = computeIdiosyncraticAlpha({ symbol: "SOL", change24hPct: 8.0, btcChange24hPct: 2.0, atr4hPct: 3.0 });
-    expect(alpha).toBeGreaterThan(1.5);
+    expect(alpha).toBeGreaterThan(0.7);
   });
 });

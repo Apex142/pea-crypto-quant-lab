@@ -24,11 +24,11 @@ export function classifySqueezeSignal(params: {
   fundingPct: number | null;
 }): { squeezeState: SqueezeState; squeezeLongBonus: number; squeezeShortBonus: number } {
   const { priceChg24hPct, oiChange4hPct, fundingPct } = params;
-  if (oiChange4hPct === null && fundingPct === null) {
+  if (oiChange4hPct === null || fundingPct === null || !Number.isFinite(oiChange4hPct) || !Number.isFinite(fundingPct)) {
     return { squeezeState: "NEUTRAL", squeezeLongBonus: 0, squeezeShortBonus: 0 };
   }
-  const oi = oiChange4hPct ?? 0;
-  const f = fundingPct ?? 0;
+  const oi = oiChange4hPct;
+  const f = fundingPct;
 
   // 1) Short Squeeze Fuel: price rising + fresh OI entering + funding neutral/negative (shorts trapped!)
   if (priceChg24hPct >= 0.5 && oi >= 2.0 && f <= 0.015) {
@@ -55,10 +55,9 @@ export function computeIdiosyncraticAlpha(params: {
   btcChange24hPct: number;
   atr4hPct: number;
 }): number {
-  const beta = params.symbol.toUpperCase() === "BTC" ? 1.0 : 1.15;
-  const safeSigma = Math.max(1.5, params.atr4hPct);
-  const excess = params.change24hPct - beta * params.btcChange24hPct;
-  return Number(Math.max(-5, Math.min(5, excess / safeSigma)).toFixed(2));
+  const safeSigma24h = Math.max(2.5, params.atr4hPct * Math.SQRT2 * 1.732); // sqrt(6) scales 4h ATR to 24h vol
+  const excess = params.change24hPct - params.btcChange24hPct;
+  return Number(Math.max(-5, Math.min(5, excess / safeSigma24h)).toFixed(2));
 }
 
 async function fetchSingleSqueeze(binanceSymbol: string, priceChg24hPct: number): Promise<SqueezeAlphaMetrics | null> {

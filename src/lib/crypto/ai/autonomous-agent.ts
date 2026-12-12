@@ -56,7 +56,7 @@ export async function runAutonomousAiTradingCycle(
     maybeRefreshNewsAndMacro(
       db,
       quotes.slice(0, 8).map((q) => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
-    ),
+    ).catch(() => false),
     new Promise<boolean>((resolve) => { newsTimer = setTimeout(() => resolve(false), 5_500); }),
   ]).finally(() => { if (newsTimer) clearTimeout(newsTimer); });
   const [didSyncNews, mechScan] = await Promise.all([

@@ -58,7 +58,7 @@ export function rankAlphaCandidates(params: {
       mlExpectedNetLongPct = expL.expectedNetReturnPct;
       mlExpectedNetShortPct = expS.expectedNetReturnPct;
 
-      const scale = mlActive ? 1.0 : 0.35;
+      const scale = mlActive ? 1.0 : 0.0;
       mlLongBonus = scale * (probs.edgeLong * 18 + Math.max(-12, Math.min(14, expL.expectedNetReturnPct * 4)));
       mlShortBonus = scale * (probs.edgeShort * 18 + Math.max(-12, Math.min(14, expS.expectedNetReturnPct * 4)));
     }
