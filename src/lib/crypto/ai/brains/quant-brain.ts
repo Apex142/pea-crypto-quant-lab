@@ -98,8 +98,8 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
   const isQuietRange = dispersionPct < 2.2 && regime === "ATTACK_MODERATE";
   const minLongScore = isQuietRange ? (longWinning && btcChange24hPct >= 2.0 ? 50 : 54) : 58;
 
-  if (portfolio.positions.length < 3) {
-    const slots = 3 - portfolio.positions.length;
+  if (portfolio.positions.length < 5) {
+    const slots = 5 - portfolio.positions.length;
     if (regime !== "DEFENSIVE_CASH") {
       const buys = signals
         .filter((s) => {
@@ -112,14 +112,14 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
         .slice(0, slots);
 
       for (const b of buys) {
-        const alloc = isQuietRange && b.action !== "BUY_BREAKOUT" ? 22 : 30;
+        const alloc = isQuietRange && b.action !== "BUY_BREAKOUT" ? 18 : 20;
         decisions.push({
           action: "BUY",
           symbol: b.symbol,
           allocation_pct: alloc,
           conviction_0_100: Math.min(92, Math.max(60, b.explosiveScore)),
           hypothesis: `${b.symbol} valide un setup LONG (${isQuietRange ? "VWAP/momentum" : "cassure 4h"}, score ${b.explosiveScore}/100, Bandit ${banditArm}).`,
-          if_confirmed: "Montée du Chandelier Stop 4h puis breakeven automatique à +12 %.",
+          if_confirmed: "Montée du Chandelier Stop 4h puis breakeven automatique à +1.6R.",
           invalidation: `Stop suiveur 4h à ${b.chandelierStop4h.toPrecision(5)} $.`,
           quant_reason: b.reason,
           news_factor: `Moteur quantitatif + Bandit (${banditArm}).`,
@@ -127,7 +127,7 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
       }
     }
 
-    const remainingSlots = 3 - portfolio.positions.length - decisions.filter((d) => d.action === "BUY").length;
+    const remainingSlots = 5 - portfolio.positions.length - decisions.filter((d) => d.action === "BUY").length;
     // Anti-repeat-mistake gate: NEVER open new SHORTs into a >= +2.2% BTC rally, and tighten heavily if BREAKDOWN_SHORT is bleeding
     if (remainingSlots > 0 && btcChange24hPct < 2.2) {
       const shorts = signals
@@ -142,7 +142,7 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
         .slice(0, remainingSlots);
 
       for (const sh of shorts) {
-        const alloc = shortBleeding ? 18 : isQuietRange && sh.action !== "SHORT_BREAKDOWN" ? 20 : 28;
+        const alloc = shortBleeding ? 15 : isQuietRange && sh.action !== "SHORT_BREAKDOWN" ? 18 : 20;
         decisions.push({
           action: "SHORT",
           symbol: sh.symbol,

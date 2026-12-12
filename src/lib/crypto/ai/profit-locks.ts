@@ -32,9 +32,17 @@ export function applyMechanicalProfitLocks(params: {
     const atrAbs = liveP * atrFrac;
     let lockedStop = pos.stopLossUsd ?? 0;
 
-    // Risk unit R = max(initial stop distance, 2.5% of entry, 1.4x ATR)
+    // Immutable Initial R-Unit: read from opening order's initial stop (never shrinks when stop ratchets to breakeven!)
+    const openOrd = db
+      .prepare(
+        `SELECT stop_loss_usd FROM paper_orders
+         WHERE asset_key = ? AND side IN ('BUY', 'SHORT') AND status = 'FILLED' AND stop_loss_usd IS NOT NULL
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(pos.assetKey) as { stop_loss_usd: number } | undefined;
     const fallbackDist = Math.max(entry * 0.025, entry * atrFrac * 1.4);
-    const stopDist = lockedStop > 0 ? Math.abs(entry - lockedStop) : fallbackDist;
+    const initialStop = openOrd?.stop_loss_usd ?? (lockedStop > 0 ? lockedStop : 0);
+    const stopDist = initialStop > 0 ? Math.abs(entry - initialStop) : fallbackDist;
     const unitR = Math.max(entry * 0.022, Math.min(entry * 0.12, stopDist > entry * 0.01 ? stopDist : fallbackDist));
     const profitAbs = isShort ? entry - liveP : liveP - entry;
     const rMultiple = profitAbs / unitR;
@@ -82,8 +90,8 @@ export function applyMechanicalProfitLocks(params: {
     const defensiveBearCut =
       !isShort &&
       regime === "DEFENSIVE_CASH" &&
-      pos.unrealizedPnlPct <= -2.2 &&
-      Boolean(sig && !sig.aboveEma50_4h && !sig.aboveVwap15m);
+      ((pos.unrealizedPnlPct <= -2.2 && Boolean(sig && !sig.aboveEma50_4h && !sig.aboveVwap15m)) ||
+        (!sig && pos.unrealizedPnlPct <= -3.5));
 
     if (stopBreached || defensiveBearCut) {
       const fill = estimateRealisticStopFill({
@@ -92,9 +100,10 @@ export function applyMechanicalProfitLocks(params: {
         stopPriceUsd: stopBreached ? lockedStop : liveP,
         quoteVolume24hUsd: sig?.quoteVolume24hUsd ?? 100_000_000,
       });
+      const bucket5m = Math.floor(Date.now() / 300_000);
       try {
         const res = executePaperOrder(db, {
-          clientRequestId: `AI_MECH_${stopBreached ? "STOP" : "BEAR"}_${pos.symbol}_${Date.now()}`,
+          clientRequestId: `AI_MECH_${stopBreached ? "STOP" : "BEAR"}_${pos.symbol}_${bucket5m}`,
           assetKey: pos.assetKey,
           symbol: pos.symbol,
           side: isShort ? "COVER" : "SELL",
@@ -109,7 +118,9 @@ export function applyMechanicalProfitLocks(params: {
         });
         ordersExecuted++;
         actionsExecuted.push(res.message);
-      } catch { /* ignore */ }
+      } catch (err) {
+        actionsExecuted.push(`[ALERTE CRITIQUE] Échec clôture mécanique ${pos.symbol} : ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
   return { actionsExecuted, ordersExecuted };

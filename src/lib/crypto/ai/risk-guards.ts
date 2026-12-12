@@ -53,7 +53,7 @@ export function executeValidatedDecisions(params: {
       const liveP = sig?.priceUsd ?? pos.lastPriceUsd;
       try {
         const res = executePaperOrder(db, {
-          clientRequestId: `AI_CLOSE_${sym}_${Date.now()}`,
+          clientRequestId: `AI_CLOSE_${sym}_${Math.floor(Date.now() / 300_000)}`,
           assetKey: pos.assetKey, symbol: pos.symbol,
           side: pos.direction === "SHORT" ? "COVER" : "SELL", orderType: "MARKET",
           notionalUsd: Math.max(10, pos.marketValueUsd * 1.15), currentPriceUsd: liveP,
@@ -70,7 +70,7 @@ export function executeValidatedDecisions(params: {
 
     const recentOrd = db.prepare("SELECT id FROM paper_orders WHERE symbol = ? AND created_at > ? LIMIT 1").get(sym, fifteenMinAgo);
     if (recentOrd) { actionsExecuted.push(`[Cooldown 15m] ${dec.action} ${sym} ignoré pour éviter le sur-trading.`); continue; }
-    if (liveProj.positions.length >= 3 || liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
+    if (liveProj.positions.length >= 5 || liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
 
     const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
 
@@ -105,8 +105,8 @@ export function executeValidatedDecisions(params: {
       actionsExecuted.push(`[Garde-Fou Quant] SHORT ${sym} bloqué (au-dessus EMA50 4h ou hors scanner).`);
       continue;
     }
-    if (side === "LONG" && (!sig || (!sig.aboveEma50_4h && !isCapitulation))) {
-      actionsExecuted.push(`[Garde-Fou Quant] Achat ${sym} bloqué (sous EMA50 4h et hors Capitulation Extrême).`);
+    if (side === "LONG" && (!sig || (aiOut.regime_assessment === "DEFENSIVE_CASH" && !isCapitulation) || (!sig.aboveEma50_4h && !isCapitulation))) {
+      actionsExecuted.push(`[Garde-Fou Quant] Achat ${sym} bloqué (régime ${aiOut.regime_assessment} / sous EMA50 4h hors Capitulation validée).`);
       continue;
     }
     if (!sig || sig.quoteVolume24hUsd < 1_000_000 || /Listing trop récent|Historique 4h\/1h insuffisant/i.test(sig.reason)) {
@@ -134,7 +134,7 @@ export function executeValidatedDecisions(params: {
     // Codex Priority #3: Portfolio Covariance/Vol Budget & Continuous Drawdown Throttle g(D)*m_t
     const portBudget = computePortfolioRiskBudget({
       portfolio: liveProj, sigBySym, candidateAtr4hPct: sig.atr4hPct,
-      candidateWeightFrac: Math.min(0.35, Math.max(0.15, dec.allocation_pct / 100)), candidateSide: side,
+      candidateWeightFrac: Math.min(0.20, Math.max(0.12, dec.allocation_pct / 100)), candidateSide: side,
     });
     if (portBudget.circuitBreakerActive) { logBlock(side, feat, portBudget.reason); continue; }
 
@@ -163,7 +163,7 @@ export function executeValidatedDecisions(params: {
     });
     if (!hyst.passed) { logBlock(side, feat, hyst.reason!); continue; }
 
-    const maxAlloc = side === "LONG" && isCapitulation && !sig.aboveEma50_4h ? 15 : 34;
+    const maxAlloc = side === "LONG" && isCapitulation ? 15 : 20;
     const stopDist = side === "SHORT"
       ? Math.max(0.025, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd)
       : Math.max(0.025, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
@@ -174,14 +174,14 @@ export function executeValidatedDecisions(params: {
     const sizing = mlModel.computeKellySizing({
       features: feat, side, equityUsd: liveProj.totalEquityUsd, cashUsd: liveProj.cashUsd,
       currentGrossExposureUsd: liveProj.positionsValueUsd,
-      requestedAllocPct: Math.min(maxAlloc, Math.max(15, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
+      requestedAllocPct: Math.min(maxAlloc, Math.max(12, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
       stopDistanceFrac: stopDist,
     });
 
     if (sizing.notionalUsd >= 10 && liveProj.cashUsd >= sizing.notionalUsd) {
       try {
         const res = executePaperOrder(db, {
-          clientRequestId: `AI_${dec.action}_${sym}_${Date.now()}`,
+          clientRequestId: `AI_${dec.action}_${sym}_${Math.floor(Date.now() / 300_000)}`,
           assetKey: sig.assetKey, symbol: sig.symbol, side: dec.action, orderType: "MARKET",
           notionalUsd: sizing.notionalUsd, currentPriceUsd: sig.priceUsd,
           stopLossUsd: side === "SHORT" ? sig.chandelierShortStop4h : sig.chandelierStop4h,

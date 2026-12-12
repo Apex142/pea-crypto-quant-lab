@@ -50,16 +50,17 @@ export async function runAutonomousAiTradingCycle(
   const sectorPerf24h = computeSectorPerf24h(quotes);
 
   emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 24...`, 30);
+  let newsTimer: ReturnType<typeof setTimeout> | null = null;
   const newsWithCap = Promise.race([
     maybeRefreshNewsAndMacro(
       db,
       quotes.slice(0, 8).map((q) => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
     ),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_500)),
-  ]);
+    new Promise<boolean>((resolve) => { newsTimer = setTimeout(() => resolve(false), 5_500); }),
+  ]).finally(() => { if (newsTimer) clearTimeout(newsTimer); });
   const [didSyncNews, mechScan] = await Promise.all([
     newsWithCap,
-    runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 3, preloadedQuotes: quotes }),
+    runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 5, preloadedQuotes: quotes }),
   ]);
   if (!didSyncNews) emit("news_macro_cached", "Actus & Macro en cache (< 8 min ou cap latence 5.5s).", 42);
 

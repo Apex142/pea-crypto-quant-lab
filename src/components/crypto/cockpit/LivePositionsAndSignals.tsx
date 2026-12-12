@@ -20,7 +20,7 @@ export default function LivePositionsAndSignals({
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         <h3 className="mb-3 text-sm font-semibold text-slate-100">
-          Positions Ouvertes en Direct ({livePositions.length} / 3 max)
+          Positions Ouvertes en Direct ({livePositions.length} / 5 max)
         </h3>
         <table className="w-full text-xs">
           <thead className="text-slate-500">

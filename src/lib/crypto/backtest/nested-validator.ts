@@ -87,15 +87,16 @@ function simulateCodexVolTargetedScenario(
     const unscaledTargets = new Map<string, number>();
     let grossU = 0;
 
-    for (const s of syms) {
-      const idx = idxByDate.get(s)?.get(d);
-      if (idx === undefined || idx < warmup) continue;
+    const eligibleSyms = syms.filter((s) => { const idx = idxByDate.get(s)?.get(d); return idx !== undefined && idx >= warmup; });
+    const eligibleN = Math.max(1, eligibleSyms.length);
+    for (const s of eligibleSyms) {
+      const idx = idxByDate.get(s)!.get(d)!;
       const res = computeMultiSpeedTsmomForecast({
-        closes: closesBySym.get(s)!, endIdx: idx, horizons, shortCap: 0.25, targetDailyVol: 0.025, universeSize: activeN, ddThrottle: 1.0,
+        closes: closesBySym.get(s)!, endIdx: idx, horizons, shortCap: 0.25, targetDailyVol: 0.025, universeSize: eligibleN, ddThrottle: 1.0,
       });
       const f = res.forecast >= minConvictionF ? res.forecast : res.forecast <= -minConvictionF * 0.25 ? res.forecast : 0;
       if (f === 0) continue;
-      const w = Math.max(-0.08, Math.min(0.18, (f * (0.045 / res.dailySigma)) / Math.sqrt(activeN)));
+      const w = Math.max(-0.08, Math.min(0.18, (f * (0.045 / res.dailySigma)) / Math.sqrt(eligibleN)));
       unscaledTargets.set(s, w);
       grossU += Math.abs(w);
     }
@@ -104,7 +105,7 @@ function simulateCodexVolTargetedScenario(
     const sigmaAnnLag = Math.sqrt(Math.max(1e-10, ewmaUnscaledVar) * 365);
     const volScalar = Math.min(1.0, targetAnnVol / Math.max(0.05, sigmaAnnLag));
 
-    let costFrac = 0; let dayRet = 0; let unscaledDayRet = 0;
+    let costFrac = 0; let ovnPortRet = 0; let intraPortRet = 0; let carryTotal = 0; let uOvnPortRet = 0; let uIntraPortRet = 0;
     for (const s of syms) {
       const curBar = byDate.get(s)?.get(d);
       const nextBar = byDate.get(s)?.get(dNext);
@@ -127,13 +128,14 @@ function simulateCodexVolTargetedScenario(
       unscaledWeights.set(s, uTarget);
 
       const intraRet = (nextBar.close - nextBar.open) / nextBar.open;
-      const carry = newW < 0 ? Math.abs(newW) * shortDailyCarry : 0;
-      dayRet += prevW * ovnRet + newW * intraRet - carry;
-      unscaledDayRet += prevU * ovnRet + uTarget * intraRet;
+      ovnPortRet += prevW * ovnRet; intraPortRet += newW * intraRet;
+      carryTotal += newW < 0 ? Math.abs(newW) * shortDailyCarry : 0;
+      uOvnPortRet += prevU * ovnRet; uIntraPortRet += uTarget * intraRet;
     }
 
+    const unscaledDayRet = (1 + uOvnPortRet) * (1 + uIntraPortRet) - 1;
     ewmaUnscaledVar = lambda * ewmaUnscaledVar + (1 - lambda) * (unscaledDayRet * unscaledDayRet);
-    const netDayRet = dayRet - costFrac;
+    const netDayRet = (1 + ovnPortRet - costFrac) * (1 + intraPortRet) - 1 - carryTotal;
     const pnlUsd = eq * netDayRet;
     if (pnlUsd > 0) { wins++; grossWin += pnlUsd; } else if (pnlUsd < 0) { grossLoss += Math.abs(pnlUsd); }
     eq *= 1 + netDayRet;

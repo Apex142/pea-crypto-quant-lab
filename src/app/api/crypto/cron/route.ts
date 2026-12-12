@@ -27,6 +27,15 @@ export async function GET(req: Request) {
     const force = url.searchParams.get("force") === "1" && authCheck.forceAllowed;
     const sentinelOnly = url.searchParams.get("mode") === "sentinel";
 
+    const lease = await tryAcquireCloudCycleLease(sentinelOnly ? 20 : 75, sentinelOnly ? "sentinel" : force ? "cron_force" : "cron");
+    if (!lease.acquired) {
+      return NextResponse.json({
+        ok: true,
+        skipped: true,
+        reason: "Cycle ou sentinelle déjà en cours sur un autre worker cloud (verrou distribué actif).",
+      });
+    }
+    const fenceToken = lease.fenceToken;
     const hydration = await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const control = getAutonomousControlState(db);
@@ -42,9 +51,14 @@ export async function GET(req: Request) {
       });
     }
 
+    const cloudEnabled = Boolean(process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim());
+
     if (sentinelOnly) {
       const sentinel = await runFastSentinelCheck(db);
-      const persisted = sentinel.needsPersist ? await persistCryptoDbToCloud(db) : { synced: false };
+      const persisted = sentinel.needsPersist ? await persistCryptoDbToCloud(db, fenceToken) : { synced: false };
+      if (cloudEnabled && sentinel.needsPersist && !persisted.synced) {
+        return NextResponse.json({ ok: false, error: "Persistance cloud Sentinel échouée", sentinel, persisted }, { status: 503 });
+      }
       return NextResponse.json({ ok: true, skipped: false, sentinel, persisted, control, hydration });
     }
 
@@ -53,9 +67,11 @@ export async function GET(req: Request) {
       const jitterTolerance = Math.min(2.0, control.cadenceMin * 0.25);
       const minWait = Math.max(1, control.cadenceMin - jitterTolerance);
       if (Number.isFinite(elapsedMin) && elapsedMin < minWait) {
-        // Between full 15m AI cycles, run zero-LLM Fast Sentinel so stops & flash crashes never wait 15 minutes!
         const sentinel = await runFastSentinelCheck(db);
-        const persisted = sentinel.needsPersist ? await persistCryptoDbToCloud(db) : { synced: false };
+        const persisted = sentinel.needsPersist ? await persistCryptoDbToCloud(db, fenceToken) : { synced: false };
+        if (cloudEnabled && sentinel.needsPersist && !persisted.synced) {
+          return NextResponse.json({ ok: false, error: "Persistance cloud Sentinel cadence échouée", sentinel, persisted }, { status: 503 });
+        }
         const nextRunAt = new Date(new Date(control.lastRunAt).getTime() + control.cadenceMin * 60_000).toISOString();
         return NextResponse.json({
           ok: true,
@@ -68,22 +84,6 @@ export async function GET(req: Request) {
           hydration,
         });
       }
-    }
-
-    let fenceToken: number | undefined;
-    if (!force) {
-      const lease = await tryAcquireCloudCycleLease(75, "cron");
-      if (!lease.acquired) {
-        return NextResponse.json({
-          ok: true,
-          skipped: true,
-          reason: "Cycle déjà en cours sur un autre worker cloud (verrou distribué actif).",
-          control,
-          hydration,
-        });
-      }
-      fenceToken = lease.fenceToken;
-      await hydrateCryptoDbFromCloud();
     }
 
     const preferredBrain =
@@ -100,6 +100,9 @@ export async function GET(req: Request) {
       lastSignals: report.signals,
     });
     const persisted = await persistCryptoDbToCloud(db, fenceToken);
+    if (cloudEnabled && !persisted.synced) {
+      return NextResponse.json({ ok: false, error: "Persistance cloud du cycle échouée", persisted, cycleId: report.cycleId }, { status: 503 });
+    }
     const nextRunAt = new Date(Date.now() + updatedControl.cadenceMin * 60_000).toISOString();
 
     return NextResponse.json({
