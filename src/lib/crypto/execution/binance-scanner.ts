@@ -175,8 +175,8 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
   )));
 
   let action: IntradayBreakoutSignal["action"] = "WATCH"; let reason = "En attente d'un signal propre 15m/1h/4h.";
-  if (q.quoteVolume24hUsd < 5_000_000 || k4.length < 65) {
-    action = "AVOID"; reason = k4.length < 65 ? "Listing trop récent (< 65 bougies 4h) — exclu par sécurité." : "Liquidité 24h < 5 M$ (risque de slippage excessif).";
+  if (q.quoteVolume24hUsd < 1_000_000 || k4.length < 65) {
+    action = "AVOID"; reason = k4.length < 65 ? "Listing trop récent (< 65 bougies 4h) — exclu par sécurité." : "Liquidité 24h < 1 M$ (risque de slippage excessif).";
   } else if (aboveEma50_4h && aboveVwap15m && (breakout4h || score >= 62) && rvol1h >= 1.15 && q.change24hPct < 28) {
     action = "BUY_BREAKOUT"; reason = `LONG 15m/4h : au-dessus EMA50 & VWAP 15m, RVOL ${rvol1h.toFixed(2)}×, RSI15m ${rsi15m} (stop ${chandelierStop4h.toPrecision(5)} $).`;
   } else if (!aboveEma50_4h && !aboveVwap15m && (breakdown4h || shortScore >= 58) && q.change24hPct <= -2.2) {
