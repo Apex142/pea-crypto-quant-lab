@@ -139,21 +139,14 @@ export function executeValidatedDecisions(params: {
     if (portBudget.circuitBreakerActive) { logBlock(side, feat, portBudget.reason); continue; }
 
     if (side === "SHORT") {
-      if ((currentFearGreed <= 15 && btcChg >= 2.0) || btcChg >= 3.5) {
-        logBlock("SHORT", feat, `[Garde Anti-Squeeze] SHORT ${sym} bloqué (BTC +${btcChg.toFixed(1)} %, F&G ${currentFearGreed}/100).`);
-        continue;
-      }
-      if (shortBanditBleeding && !sig.breakdown4h) {
-        logBlock("SHORT", feat, `[Garde Bandit UCB1] SHORT faible ${sym} bloqué (BREAKDOWN_SHORT ${shortArm?.discountedWinRatePct}% WR).`);
-        continue;
-      }
-      if (mlModel.promotionStatus === "ACTIVE" && (probs.edgeShort <= -0.18 || expRet.expectedNetReturnPct <= -0.35)) {
-        logBlock("SHORT", feat, `[Garde ML Actif] SHORT ${sym} bloqué (E[r] net ${expRet.expectedNetReturnPct >= 0 ? "+" : ""}${expRet.expectedNetReturnPct}%).`);
-        continue;
-      }
-    } else if (mlModel.promotionStatus === "ACTIVE" && expRet.expectedNetReturnPct <= -0.45 && !isCapitulation) {
-      logBlock("LONG", feat, `[Garde ML Actif] Achat ${sym} bloqué : E[r] net ${expRet.expectedNetReturnPct}%.`);
-      continue;
+      if ((currentFearGreed <= 15 && btcChg >= 2.0) || btcChg >= 3.5) { logBlock("SHORT", feat, `[Garde Anti-Squeeze] SHORT ${sym} bloqué (BTC +${btcChg.toFixed(1)} %, F&G ${currentFearGreed}/100).`); continue; }
+      if (shortBanditBleeding && !sig.breakdown4h) { logBlock("SHORT", feat, `[Garde Bandit UCB1] SHORT faible ${sym} bloqué (BREAKDOWN_SHORT ${shortArm?.discountedWinRatePct}% WR).`); continue; }
+      if (mlModel.promotionStatus === "ACTIVE" && (probs.edgeShort <= -0.18 || expRet.expectedNetReturnPct <= -0.35)) { logBlock("SHORT", feat, `[Garde ML Actif] SHORT ${sym} bloqué (E[r] net ${expRet.expectedNetReturnPct >= 0 ? "+" : ""}${expRet.expectedNetReturnPct}%).`); continue; }
+    } else {
+      const longArm = mlModel.bandit?.arms.find((a) => a.arm === "MOMENTUM_LONG");
+      const longBanditBleeding = Boolean(longArm && longArm.pulls >= 6 && longArm.discountedWinRatePct < 30 && longArm.avgNetReturnPct <= -0.5);
+      if (longBanditBleeding && !(sig.breakout4h && sig.explosiveScore >= 75) && !isCapitulation) { logBlock("LONG", feat, `[Garde Bandit UCB1] LONG faible ${sym} bloqué (MOMENTUM_LONG ${longArm?.discountedWinRatePct}% WR).`); continue; }
+      if (mlModel.promotionStatus === "ACTIVE" && expRet.expectedNetReturnPct <= -0.45 && !isCapitulation) { logBlock("LONG", feat, `[Garde ML Actif] Achat ${sym} bloqué : E[r] net ${expRet.expectedNetReturnPct}%.`); continue; }
     }
 
     const hyst = passesTurnoverHysteresis({

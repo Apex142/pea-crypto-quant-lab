@@ -12,15 +12,9 @@ export interface QuantDecisionParams {
   mlModel?: OnlineMlModelSummary;
 }
 
-function isShortArmBleeding(mlModel?: OnlineMlModelSummary): boolean {
-  const shortArm = mlModel?.bandit?.arms.find((a) => a.arm === "BREAKDOWN_SHORT");
-  return Boolean(shortArm && shortArm.pulls >= 6 && shortArm.discountedWinRatePct < 35 && shortArm.avgNetReturnPct <= -0.5);
-}
-
-function isLongArmWinning(mlModel?: OnlineMlModelSummary): boolean {
-  const longArm = mlModel?.bandit?.arms.find((a) => a.arm === "MOMENTUM_LONG");
-  return Boolean(longArm && longArm.pulls >= 4 && longArm.discountedWinRatePct >= 55 && longArm.avgNetReturnPct >= 0);
-}
+const isShortArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "BREAKDOWN_SHORT"); return Boolean(a && a.pulls >= 6 && a.discountedWinRatePct < 35 && a.avgNetReturnPct <= -0.5); };
+const isLongArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "MOMENTUM_LONG"); return Boolean(a && a.pulls >= 6 && a.discountedWinRatePct < 30 && a.avgNetReturnPct <= -0.5); };
+const isLongArmWinning = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "MOMENTUM_LONG"); return Boolean(a && a.pulls >= 4 && a.discountedWinRatePct >= 55 && a.avgNetReturnPct >= 0); };
 
 function buildPositionDecisions(params: QuantDecisionParams, shortBleeding: boolean): AutonomousDecisionOutput["decisions"] {
   const { portfolio, regime, btcChange24hPct, signals } = params;
@@ -92,6 +86,7 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
   const { portfolio, regime, dispersionPct, btcChange24hPct, signals, mlModel } = params;
   const heldSyms = new Set(portfolio.positions.map((p) => p.symbol));
   const shortBleeding = isShortArmBleeding(mlModel);
+  const longBleeding = isLongArmBleeding(mlModel);
   const longWinning = isLongArmWinning(mlModel);
   const decisions = buildPositionDecisions(params, shortBleeding);
   const banditArm = mlModel?.bandit?.recommendedArm ?? "MOMENTUM_LONG";
@@ -104,12 +99,12 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
       const buys = signals
         .filter((s) => {
           if (heldSyms.has(s.symbol) || s.squeezeState === "LONG_CROWD_TRAP") return false;
+          if (longBleeding) return s.action === "BUY_BREAKOUT" && s.explosiveScore >= 75;
           if (s.action === "BUY_BREAKOUT") return true;
           if (s.aboveEma50_4h && s.aboveVwap15m && s.squeezeState === "SHORT_SQUEEZE_FUEL") return true;
           if (s.aboveEma50_4h && s.aboveVwap15m && (s.idiosyncraticAlpha ?? 0) >= 0.85 && s.rvol1h >= 0.9) return true;
           if (s.aboveEma50_4h && s.aboveVwap15m && s.explosiveScore >= minLongScore) return true;
-          if (isQuietRange && s.aboveEma50_4h && s.rsi15m <= 38 && s.rvol1h >= 1.0 && s.explosiveScore >= 46) return true;
-          return false;
+          return isQuietRange && s.aboveEma50_4h && s.rsi15m <= 38 && s.rvol1h >= 1.0 && s.explosiveScore >= 46;
         })
         .slice(0, slots);
 

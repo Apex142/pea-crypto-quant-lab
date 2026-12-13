@@ -67,6 +67,7 @@ export async function fetchAllFreeSocialSources(): Promise<RawSocialBundle> {
   const sourcesFailed: string[] = [];
   const trendingCoins: RawSocialBundle["trendingCoins"] = [];
 
+  const weekAgoSec = Math.floor((nowMs - 7 * 86_400_000) / 1000);
   const [
     mastoBtc, mastoCrypto, mastoEth, mastoSol, hnComments, hnStories,
     redditFeed, lemmyCrypto, lemmyBtc, cgTrend,
@@ -76,8 +77,8 @@ export async function fetchAllFreeSocialSources(): Promise<RawSocialBundle> {
     fetchJsonSafe<MastoItem[]>("https://mastodon.social/api/v1/timelines/tag/crypto?limit=15"),
     fetchJsonSafe<MastoItem[]>("https://mastodon.social/api/v1/timelines/tag/ethereum?limit=10"),
     fetchJsonSafe<MastoItem[]>("https://mastodon.social/api/v1/timelines/tag/solana?limit=10"),
-    fetchJsonSafe<{ hits?: HnComment[] }>("https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+crypto+OR+ethereum+OR+solana&tags=comment&hitsPerPage=18"),
-    fetchJsonSafe<{ hits?: HnStory[] }>("https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+ethereum+OR+solana+OR+crypto&tags=story&hitsPerPage=12"),
+    fetchJsonSafe<{ hits?: HnComment[] }>(`https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+crypto+OR+ethereum+OR+solana&tags=comment&numericFilters=created_at_i>${weekAgoSec}&hitsPerPage=18`),
+    fetchJsonSafe<{ hits?: HnStory[] }>(`https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+ethereum+OR+solana+OR+crypto&tags=story&numericFilters=created_at_i>${weekAgoSec}&hitsPerPage=12`),
     rssParser.parseURL("https://news.google.com/rss/search?q=site:reddit.com/r/CryptoCurrency+OR+site:reddit.com/r/Bitcoin+OR+site:reddit.com/r/ethereum+OR+site:reddit.com/r/solana+when:2d&hl=en-US&gl=US&ceid=US:en").catch(() => null),
     fetchJsonSafe<LemmyResp>("https://lemmy.world/api/v3/post/list?community_name=cryptocurrency&sort=New&limit=12"),
     fetchJsonSafe<LemmyResp>("https://lemmy.world/api/v3/post/list?community_name=bitcoin&sort=New&limit=10"),
