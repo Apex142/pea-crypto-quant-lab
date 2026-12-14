@@ -40,7 +40,12 @@ async function query(sql: string, args: any[] = []) {
 }
 
 vi.mock("../src/lib/crypto/db/pg-pool", () => ({
-  getPgPool: () => state.cloud ? { query, connect: async () => ({ query, release: state.release }) } : null,
+  getPgPool: () => state.cloud ? {
+    query: (sql: string) => sql.startsWith("SELECT sqlite_gzip")
+      ? Promise.resolve({ rows: state.remote.crypto ? [state.remote.crypto] : [] })
+      : query(sql),
+    connect: async () => ({ query, release: state.release }),
+  } : null,
   ensurePgTables: async () => undefined,
   resolvePostgresEnv: () => state.cloud ? { envKey: "DATABASE_URL", url: "postgresql://test.invalid/db" } : null,
   getPostgresUrl: () => null,
@@ -176,6 +181,36 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
     } finally {
       vi.doUnmock("../src/lib/crypto/ai/autonomous-agent");
     }
+  });
+
+  it("serves the last committed status while a cycle's newer snapshot is still uncommitted", async () => {
+    const { GET } = await import("../src/app/api/crypto/autonomous/route");
+    const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
+    const { getCryptoDb } = await import("../src/lib/crypto/db/client");
+    const { persistCryptoDbToCloud } = await import("../src/lib/crypto/db/cloud-sync");
+    const { setAutonomousControlState } = await import("../src/lib/crypto/ai/autonomous-state");
+    let resume!: () => void;
+    let persisted!: () => void;
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    const ready = new Promise<void>((resolve) => { persisted = resolve; });
+    const cycle = withCryptoState(async () => {
+      const db = getCryptoDb();
+      setAutonomousControlState(db, { brain: "QUANT" });
+      await persistCryptoDbToCloud(db);
+      persisted();
+      await paused;
+    });
+    const status = () => GET(new Request("https://example.test/api/crypto/autonomous"));
+    try {
+      await Promise.race([ready, cycle]);
+      const during = await status();
+      expect(during.status).toBe(200);
+      expect(await during.json()).toMatchObject({ controlState: { brain: "AUTO" } });
+    } finally {
+      resume();
+      await cycle;
+    }
+    expect(await (await status()).json()).toMatchObject({ controlState: { brain: "QUANT" } });
   });
 
   it("rejects concurrent access and never hydrates a DB while its first writer runs", async () => {

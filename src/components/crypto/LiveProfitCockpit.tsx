@@ -113,7 +113,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
         proj={proj}
         livePrices={stream.livePrices}
         livePriceChanges={stream.livePriceChanges}
-        wsConnected={stream.wsConnected}
+        priceFeed={stream.priceFeed}
         livePositionsValueUsd={livePositionsValueUsd}
         liveTotalEquityUsd={liveTotalEquityUsd}
         profitUsd={profitUsd}

@@ -1,6 +1,8 @@
 import { withCryptoRoute, withCryptoState } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
+import type Database from "better-sqlite3";
 import { getCryptoDb } from "@/lib/crypto/db/client";
+import { readCommittedCryptoSnapshot } from "@/lib/crypto/db/committed-snapshot";
 import {
   getCloudSyncDiagnostics,
   resolvePostgresEnv,
@@ -26,32 +28,37 @@ import { verifyMutationRequest } from "@/lib/security/api-auth";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-async function GETHandler() {
+function autonomousStatus(db: Database.Database, cloudSync = getCloudSyncDiagnostics()) {
+  const ml = trainOnlineMlModel(db);
+  const controlState = getAutonomousControlState(db);
+  const proj = getPaperPortfolioProjection(db);
+  const nextRunAt = controlState.enabled && controlState.lastRunAt
+    ? new Date(new Date(controlState.lastRunAt).getTime() + controlState.cadenceMin * 60_000).toISOString()
+    : null;
+  return NextResponse.json({
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    localCodexAvailable: isLocalCodexAvailable(),
+    controlState,
+    nextRunAt,
+    lastSignals: getPersistedScannerSignals(db),
+    cloudSync,
+    cycles: loadRecentAiCycles(db, 15),
+    mlSummary: serializeMlSummary(ml),
+    quantMetrics: computeLiveQuantMetrics(db, proj),
+  });
+}
+
+const getLocalStatus = withCryptoRoute(async () => autonomousStatus(getCryptoDb()));
+
+export async function GET(req: Request) {
+  if (!resolvePostgresEnv()) return getLocalStatus(req);
   try {
-    const db = getCryptoDb();
-    const ml = trainOnlineMlModel(db);
-    const controlState = getAutonomousControlState(db);
-    const proj = getPaperPortfolioProjection(db);
-    const nextRunAt =
-      controlState.enabled && controlState.lastRunAt
-        ? new Date(new Date(controlState.lastRunAt).getTime() + controlState.cadenceMin * 60_000).toISOString()
-        : null;
-    return NextResponse.json({
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-      localCodexAvailable: isLocalCodexAvailable(),
-      controlState,
-      nextRunAt,
-      lastSignals: getPersistedScannerSignals(db),
-      cloudSync: getCloudSyncDiagnostics(),
-      cycles: loadRecentAiCycles(db, 15),
-      mlSummary: serializeMlSummary(ml),
-      quantMetrics: computeLiveQuantMetrics(db, proj),
-    });
-  } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Erreur état agent autonome" },
-      { status: 500 }
+    return await readCommittedCryptoSnapshot((db, lastHydratedUpdatedAt) =>
+      autonomousStatus(db, { ...getCloudSyncDiagnostics(), lastHydratedUpdatedAt, lastError: null }),
     );
+  } catch (error) {
+    console.error("[crypto/autonomous] Lecture du snapshot impossible.", error instanceof Error ? error.name : "");
+    return NextResponse.json({ error: "État crypto indisponible. Réessaie dans quelques secondes." }, { status: 503 });
   }
 }
 
@@ -174,5 +181,4 @@ export async function POST(req: Request) {
   });
 }
 
-export const GET = withCryptoRoute(GETHandler);
 export const PATCH = withCryptoRoute(PATCHHandler, true);

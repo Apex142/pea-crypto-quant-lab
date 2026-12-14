@@ -21,7 +21,7 @@ interface LiveEquityBannerProps {
   proj: any;
   livePrices: Record<string, number>;
   livePriceChanges: Record<string, number>;
-  wsConnected: boolean;
+  priceFeed: "websocket" | "rest" | "offline";
   livePositionsValueUsd: number;
   liveTotalEquityUsd: number;
   profitUsd: number;
@@ -68,8 +68,8 @@ export default function LiveEquityBanner(p: LiveEquityBannerProps) {
       <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <span className={`inline-block h-2 w-2 rounded-full ${p.wsConnected ? "animate-ping bg-emerald-400" : "bg-amber-400"}`} />
-            {p.wsConnected ? "Live 1s WebSocket Binance (auto-reconnect • 0 quota)" : "Reconnexion WebSocket Binance…"}
+            <span className={`inline-block h-2 w-2 rounded-full ${p.priceFeed === "websocket" ? "animate-ping bg-emerald-400" : "bg-amber-400"}`} />
+            {p.priceFeed === "websocket" ? "Cours Binance en direct" : p.priceFeed === "rest" ? "Cours Binance actualisés toutes les 5 s" : "Reconnexion aux cours Binance…"}
             {p.autoPilotOn && p.countdownSec !== null && (
               <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-0.5 text-[10px] font-bold text-fuchsia-200 normal-case">
                 <Clock className="h-3 w-3" /> Prochain cycle IA : {fmtCountdown(p.countdownSec)}
