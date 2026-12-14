@@ -8,6 +8,7 @@ import {
   withCryptoTransaction,
 } from "../db/client";
 import { computeRealisticSlippageBps } from "../backtest/walk-forward";
+import { PAPER_DEFAULT_HALF_SPREAD_BPS, PAPER_MIN_ENTRY_USD, PAPER_TAKER_FEE_BPS } from "./paper-order-policy";
 
 export interface PaperPortfolioProjection {
   cashUsd: number;
@@ -158,25 +159,29 @@ export function getPaperPortfolioProjection(
   };
 }
 
-export interface PlacePaperOrderInput {
+interface PaperOrderFields {
   clientRequestId: string;
   assetKey: string;
   symbol: string;
-  side: "BUY" | "SELL" | "SHORT" | "COVER";
   orderType: "MARKET" | "LIMIT";
-  notionalUsd: number;
   currentPriceUsd: number;
   limitPriceUsd?: number | null;
   stopLossUsd?: number | null;
   takeProfitUsd?: number | null;
   dailyVol?: number;
   advUsd?: number;
+  halfSpreadBps?: number;
   regime?: string;
   emotionalTag?: "CALME" | "PEUR" | "FOMO" | "IMPULSION";
   rationale?: string;
   riskProfile?: "PRUDENT" | "CONVEXITY"; // PRUDENT: 5% NAV / 1% risk | CONVEXITY (petit capital 100€): 45% NAV / 3% risk
   bypassAntiRuinCap?: boolean; // Must remain false by default (Codex Verrou 6)
 }
+
+export type PlacePaperOrderInput = PaperOrderFields & (
+  | { side: "BUY" | "SELL" | "SHORT" | "COVER"; notionalUsd: number; closeAll?: false }
+  | { side: "SELL" | "COVER"; closeAll: true; notionalUsd?: never }
+);
 
 /**
  * Executes a simulated Spot-only Paper Trade with:
@@ -189,11 +194,17 @@ export function executePaperOrder(
   input: PlacePaperOrderInput
 ): { orderId: number; status: string; executedPriceUsd: number; feeUsd: number; slippageBps: number; message: string } {
   const now = new Date().toISOString();
-  const feeBps = 10; // 0.10% Binance spot standard
-  const halfSpreadBps = 5;
+  const feeBps = PAPER_TAKER_FEE_BPS;
+  const quotedHalfSpread = input.halfSpreadBps ?? PAPER_DEFAULT_HALF_SPREAD_BPS;
+  const halfSpreadBps = Number.isFinite(quotedHalfSpread) && quotedHalfSpread >= 0 ? quotedHalfSpread : PAPER_DEFAULT_HALF_SPREAD_BPS;
 
-  if (!Number.isFinite(input.notionalUsd) || input.notionalUsd < 10) {
-    throw new Error("Montant minimum d'ordre simulé : 10 $.");
+  const isOpening = input.side === "BUY" || input.side === "SHORT";
+  const notionalUsd = input.notionalUsd ?? 0;
+  if (!input.closeAll && (!Number.isFinite(notionalUsd) || notionalUsd <= 0)) {
+    throw new Error("Saisis un montant d’ordre simulé positif.");
+  }
+  if (isOpening && notionalUsd < PAPER_MIN_ENTRY_USD) {
+    throw new Error(`Montant minimum d’ouverture simulée : ${PAPER_MIN_ENTRY_USD} $.`);
   }
   if (!Number.isFinite(input.currentPriceUsd) || input.currentPriceUsd <= 0) {
     throw new Error("Prix de marché indisponible : synchronise d'abord cette crypto.");
@@ -237,11 +248,27 @@ export function executePaperOrder(
       refPrice = input.currentPriceUsd;
     }
 
+    const curPos = isOpening ? undefined : db
+      .prepare("SELECT qty_atomic, cost_basis_micro, avg_entry_price_usd, direction FROM paper_positions WHERE asset_key = ?")
+      .get(input.assetKey) as
+      | { qty_atomic: string; cost_basis_micro: number; avg_entry_price_usd: number; direction?: string }
+      | undefined;
+    const heldAtomic = BigInt(curPos?.qty_atomic ?? "0");
+    if (!isOpening && heldAtomic <= 0n) {
+      throw new Error(`Aucune position simulée sur ${input.symbol} à clôturer (Spot-only, 0 short nu).`);
+    }
+
+    const slippageBps = computeRealisticSlippageBps({
+      halfSpreadBps,
+      dailyVol: input.dailyVol ?? 0.04,
+      notionalUsd: input.closeAll ? atomicToFloat(heldAtomic.toString()) * refPrice : notionalUsd,
+      advUsd: input.advUsd ?? 5_000_000,
+    });
+
     // Anti-ruin verrous on opening entries (BUY = Long, SHORT = Collateralized 1x Short)
     const isConvex = input.riskProfile === "CONVEXITY";
     const maxWeightPct = isConvex ? 45.0 : 5.0;
     const maxRiskPct = isConvex ? 3.5 : 1.0;
-    const isOpening = input.side === "BUY" || input.side === "SHORT";
 
     if (isOpening) {
       if (proj.drawdownPauseActive && !isConvex && !input.bypassAntiRuinCap) {
@@ -254,12 +281,12 @@ export function executePaperOrder(
           `PAUSE CONVEXITÉ ACTIVE : drawdown HWM à ${proj.drawdownFromInitialPct} % (seuil -35 %).`
         );
       }
-      if (input.notionalUsd > proj.cashUsd) {
+      if (notionalUsd > proj.cashUsd) {
         throw new Error(`Cash virtuel insuffisant (${proj.cashUsd.toFixed(2)} $ disponibles).`);
       }
 
       const existingPos = proj.positions.find((p) => p.assetKey === input.assetKey);
-      const postWeightPct = ((existingPos?.marketValueUsd ?? 0) + input.notionalUsd) / Math.max(1, proj.totalEquityUsd) * 100;
+      const postWeightPct = ((existingPos?.marketValueUsd ?? 0) + notionalUsd) / Math.max(1, proj.totalEquityUsd) * 100;
       if (postWeightPct > maxWeightPct + 1e-9 && !input.bypassAntiRuinCap) {
         throw new Error(
           `VERROU ANTI-RUINE (max ${maxWeightPct} % NAV / actif) : cette position porterait ${input.symbol} à ${postWeightPct.toFixed(1)} % du portefeuille (max ${(
@@ -277,24 +304,18 @@ export function executePaperOrder(
         const riskFrac = hasSl
           ? Math.abs(refPrice - input.stopLossUsd!) / refPrice
           : Math.max(0.25, (input.dailyVol ?? 0.04) * 5);
-        const maxLossUsd = input.notionalUsd * riskFrac;
+        const roundTripCostFrac = 2 * (feeBps + slippageBps) / 10_000;
+        const maxLossUsd = notionalUsd * (riskFrac + roundTripCostFrac);
         const maxLossPct = (maxLossUsd / Math.max(1, proj.totalEquityUsd)) * 100;
         if (maxLossPct > maxRiskPct + 1e-9) {
           throw new Error(
             hasSl
-              ? `VERROU RISQUE/TRADE (max ${maxRiskPct} % NAV) : avec ce Stop-Loss (${input.stopLossUsd} $), la perte potentielle serait de ${maxLossPct.toFixed(2)} % (${maxLossUsd.toFixed(2)} $). Réduis la taille ou rapproche le Stop-Loss.`
+              ? `VERROU RISQUE/TRADE (max ${maxRiskPct} % NAV) : avec ce Stop-Loss (${input.stopLossUsd} $), la perte estimée, frais et glissement inclus, serait de ${maxLossPct.toFixed(2)} % (${maxLossUsd.toFixed(2)} $).`
               : `VERROU RISQUE/TRADE (max ${maxRiskPct} % NAV) : sans Stop-Loss, le risque extrême estimé (${(riskFrac * 100).toFixed(0)} %) atteint ${maxLossPct.toFixed(2)} % de la NAV. Définis un Stop-Loss ou réduis la taille.`
           );
         }
       }
     }
-
-    const slippageBps = computeRealisticSlippageBps({
-      halfSpreadBps,
-      dailyVol: input.dailyVol ?? 0.04,
-      notionalUsd: input.notionalUsd,
-      advUsd: input.advUsd ?? 5_000_000,
-    });
 
     const execPrice =
       input.side === "BUY" || input.side === "COVER"
@@ -309,12 +330,11 @@ export function executePaperOrder(
       }
     }
 
-    const feeUsd = input.notionalUsd * (feeBps / 10_000);
-    const feeMicro = usdToMicro(feeUsd);
-
     if (input.side === "BUY" || input.side === "SHORT") {
       const direction: "LONG" | "SHORT" = input.side === "SHORT" ? "SHORT" : "LONG";
-      const totalSpendMicro = usdToMicro(input.notionalUsd);
+      const feeUsd = notionalUsd * (feeBps / 10_000);
+      const feeMicro = usdToMicro(feeUsd);
+      const totalSpendMicro = usdToMicro(notionalUsd);
       const assetCostMicro = totalSpendMicro - feeMicro;
       if (assetCostMicro <= 0) throw new Error("Montant trop faible après frais.");
 
@@ -422,28 +442,18 @@ export function executePaperOrder(
       };
     }
 
-    // CLOSING: SELL (close LONG) or COVER (close SHORT)
-    const curPos = db
-      .prepare("SELECT qty_atomic, cost_basis_micro, avg_entry_price_usd, direction FROM paper_positions WHERE asset_key = ?")
-      .get(input.assetKey) as
-      | { qty_atomic: string; cost_basis_micro: number; avg_entry_price_usd: number; direction?: string }
-      | undefined;
-
-    const heldAtomic = BigInt(curPos?.qty_atomic ?? "0");
-    if (heldAtomic <= 0n || !curPos) {
-      throw new Error(`Aucune position simulée sur ${input.symbol} à clôturer (Spot-only, 0 short nu).`);
-    }
-
+    if (!curPos) throw new Error(`Aucune position simulée sur ${input.symbol} à clôturer.`);
     const posDir: "LONG" | "SHORT" = curPos.direction === "SHORT" ? "SHORT" : "LONG";
     const heldFloat = atomicToFloat(curPos.qty_atomic);
     const maxGrossUsd =
       posDir === "SHORT"
         ? Math.max(0.01, microToUsd(curPos.cost_basis_micro) + (curPos.avg_entry_price_usd - execPrice) * heldFloat)
         : heldFloat * execPrice;
-    const requestedGross = Math.min(input.notionalUsd, maxGrossUsd);
+    const requestedGross = input.closeAll ? maxGrossUsd : Math.min(notionalUsd, maxGrossUsd);
     const sellRatio = Math.min(1, requestedGross / Math.max(1e-9, maxGrossUsd));
     const sellAtomic = sellRatio >= 0.999 ? heldAtomic : BigInt(floatToAtomic(heldFloat * sellRatio));
     const clampedSellAtomic = sellAtomic > heldAtomic ? heldAtomic : sellAtomic;
+    if (clampedSellAtomic <= 0n) throw new Error("Montant trop faible pour clôturer une quantité simulée.");
     const sellFloat = atomicToFloat(clampedSellAtomic.toString());
 
     const costRemovedMicro =

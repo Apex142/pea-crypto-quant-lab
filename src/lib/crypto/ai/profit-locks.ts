@@ -108,7 +108,7 @@ export function applyMechanicalProfitLocks(params: {
           symbol: pos.symbol,
           side: isShort ? "COVER" : "SELL",
           orderType: "MARKET",
-          notionalUsd: Math.max(10, pos.marketValueUsd * 1.15),
+          closeAll: true,
           currentPriceUsd: fill.executablePriceUsd,
           regime,
           riskProfile: "CONVEXITY",

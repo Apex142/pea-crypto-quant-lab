@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { executePaperOrder, getPaperPortfolioProjection } from "../execution/paper-engine";
 import { IntradayBreakoutSignal } from "../execution/live-autopilot";
 import { MlFeatureVector, OnlineMlModelSummary } from "./online-ml";
+import { PAPER_MIN_ENTRY_USD } from "../execution/paper-order-policy";
 
 /**
  * Convexity Accelerator (Turtle / Renaissance Asymmetric Payoff Engine):
@@ -59,7 +60,7 @@ export function runConvexityAccelerator(params: {
     const liveProj = getPaperPortfolioProjection(db);
     const maxAddWeight = Math.max(0, 0.44 - pos.weightPct / 100);
     const addUsd = Math.floor(Math.min(liveProj.cashUsd * 0.9, liveProj.totalEquityUsd * Math.min(0.12, maxAddWeight)) * 100) / 100;
-    if (addUsd < 10) continue;
+    if (addUsd < PAPER_MIN_ENTRY_USD) continue;
 
     // Exact combined-tranche weighted average entry + cost-covered common breakeven stop!
     const addQty = addUsd / sig.priceUsd;
@@ -129,7 +130,7 @@ export function runConvexityAccelerator(params: {
             symbol: pos.symbol,
             side: pos.direction === "SHORT" ? "COVER" : "SELL",
             orderType: "MARKET",
-            notionalUsd: Math.max(10, pos.marketValueUsd * 1.15),
+            closeAll: true,
             currentPriceUsd: sig?.priceUsd ?? pos.lastPriceUsd,
             regime,
             riskProfile: "CONVEXITY",

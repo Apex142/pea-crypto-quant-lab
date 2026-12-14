@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
-import { atomicToFloat, withCryptoTransaction } from "../db/client";
+import { withCryptoTransaction } from "../db/client";
+import { PAPER_MIN_ENTRY_USD, PAPER_TAKER_FEE_BPS, PAPER_DEFAULT_HALF_SPREAD_BPS } from "./paper-order-policy";
 import { executePaperOrder, getPaperPortfolioProjection, PaperPortfolioProjection } from "./paper-engine";
 import {
   analyzeIntradayCandidate,
@@ -124,7 +125,7 @@ export async function runLiveAutoPilotCycle(
         const res = executePaperOrder(db, {
           clientRequestId: `AUTOPILOT_${isShort ? "COVER" : "SELL"}_${pos.symbol}_${Date.now()}`,
           assetKey: pos.assetKey, symbol: pos.symbol, side: isShort ? "COVER" : "SELL", orderType: "MARKET",
-          notionalUsd: Math.max(10, pos.marketValueUsd * 1.15, atomicToFloat(pos.qtyAtomic) * livePrice * 1.1),
+          closeAll: true,
           currentPriceUsd: livePrice, regime, riskProfile: "CONVEXITY",
           rationale: stopHit
             ? `[Pilote Auto] Chandelier Stop 4h ${pos.direction} touché (${activeStop.toPrecision(5)} $).`
@@ -150,12 +151,14 @@ export async function runLiveAutoPilotCycle(
     for (const sig of buySignals) {
       const liveProj = getPaperPortfolioProjection(db);
       const riskFrac = Math.max(0.03, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
-      const notional = Math.floor(Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * 0.35, (liveProj.totalEquityUsd * 0.032) / riskFrac) * 100) / 100;
-      if (notional >= 12 && liveProj.cashUsd >= notional) {
+      const roundTripBaseCost = 2 * (PAPER_TAKER_FEE_BPS + PAPER_DEFAULT_HALF_SPREAD_BPS) / 10_000;
+      const notional = Math.floor(Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * 0.35, (liveProj.totalEquityUsd * 0.032) / (riskFrac + roundTripBaseCost)) * 100) / 100;
+      if (notional >= PAPER_MIN_ENTRY_USD) {
         try {
           const res = executePaperOrder(db, {
             clientRequestId: `AUTOPILOT_BUY_${sig.symbol}_${Date.now()}`, assetKey: sig.assetKey, symbol: sig.symbol,
             side: "BUY", orderType: "MARKET", notionalUsd: notional, currentPriceUsd: sig.priceUsd,
+            advUsd: sig.quoteVolume24hUsd, dailyVol: sig.atr4hPct * 0.0155,
             stopLossUsd: sig.chandelierStop4h, regime, riskProfile: "CONVEXITY", rationale: `[Pilote Auto] ${sig.reason}`,
           });
           ordersExecuted++;

@@ -71,6 +71,15 @@ describe("Codex Top-Tier Institutional Guards (Execution Cost & Portfolio Risk B
     expect(liquid.estimatedRoundTripCostPct).toBeLessThan(0.45);
   });
 
+  it("rejects a profitable-looking signal when estimated round-trip friction consumes its return", () => {
+    const marginal = assessPreTradeExecutionCost({
+      signal: makeSig({ symbol: "SOL", quoteVolume24hUsd: 40_000_000 }),
+      side: "SHORT", mlActive: true, expectedRawReturnPct: -0.25,
+    });
+    expect(marginal.estimatedRoundTripCostPct).toBeGreaterThan(0.25);
+    expect(marginal.allowed).toBe(false);
+  });
+
   it("2. Continuous Drawdown Throttle g(D) runs 1.0x below 6% DD, ramps down at 10% DD, and trips Circuit Breaker at 15% DD", () => {
     const healthy = computePortfolioRiskBudget({
       portfolio: makePort({ drawdownFromInitialPct: -3.2 }),

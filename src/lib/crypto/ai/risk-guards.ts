@@ -41,14 +41,16 @@ export function executeValidatedDecisions(params: {
     mlModel.promotionStatus === "ACTIVE" && shortArm && shortArm.pulls >= 6 && shortArm.discountedWinRatePct < 30 && shortArm.avgNetReturnPct <= -0.7
   );
 
-  for (const dec of aiOut.decisions) {
+  const isExit = (action: string): action is "SELL" | "COVER" => action === "SELL" || action === "COVER";
+  const decisions = [...aiOut.decisions].sort((a, b) => Number(isExit(b.action)) - Number(isExit(a.action)));
+  for (const dec of decisions) {
     const sym = dec.symbol.toUpperCase();
     if (dec.action === "HOLD") continue;
 
     const liveProj = getPaperPortfolioProjection(db);
     const sig = sigBySym.get(sym);
 
-    if (dec.action === "SELL" || dec.action === "COVER") {
+    if (isExit(dec.action)) {
       const pos = liveProj.positions.find((p) => p.symbol.toUpperCase() === sym);
       if (!pos) continue;
       const liveP = sig?.priceUsd ?? pos.lastPriceUsd;
@@ -57,7 +59,7 @@ export function executeValidatedDecisions(params: {
           clientRequestId: `AI_CLOSE_${sym}_${Math.floor(Date.now() / 300_000)}`,
           assetKey: pos.assetKey, symbol: pos.symbol,
           side: pos.direction === "SHORT" ? "COVER" : "SELL", orderType: "MARKET",
-          notionalUsd: Math.max(10, pos.marketValueUsd * 1.15), currentPriceUsd: liveP,
+          closeAll: true, currentPriceUsd: liveP,
           regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
           rationale: `[IA ${brainUsed}] ${dec.quant_reason} | Actu: ${dec.news_factor}`.slice(0, 480),
         });
@@ -169,16 +171,17 @@ export function executeValidatedDecisions(params: {
       features: feat, side, equityUsd: liveProj.totalEquityUsd, cashUsd: liveProj.cashUsd,
       currentGrossExposureUsd: liveProj.positions.reduce((sum, p) => sum + p.qty * p.lastPriceUsd, 0),
       requestedAllocPct: Math.min(maxAlloc, Math.max(0, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
-      stopDistanceFrac: stopDist,
+      stopDistanceFrac: stopDist, roundTripCostPct: costGuard.estimatedRoundTripCostPct,
     });
-    if (sizing.notionalUsd < 10) actionsExecuted.push(`[Taille] ${dec.action} ${sym} refusé : ${sizing.reason}`);
+    if (sizing.notionalUsd === 0) actionsExecuted.push(`[Taille] ${dec.action} ${sym} refusé : ${sizing.reason}`);
 
-    if (sizing.notionalUsd >= 10 && liveProj.cashUsd >= sizing.notionalUsd) {
+    if (sizing.notionalUsd > 0) {
       try {
         const res = executePaperOrder(db, {
           clientRequestId: `AI_${dec.action}_${sym}_${Math.floor(Date.now() / 300_000)}`,
           assetKey: sig.assetKey, symbol: sig.symbol, side: dec.action, orderType: "MARKET",
           notionalUsd: sizing.notionalUsd, currentPriceUsd: sig.priceUsd,
+          halfSpreadBps: costGuard.spreadPct * 50, advUsd: sig.quoteVolume24hUsd, dailyVol: sig.atr4hPct * 0.0155,
           stopLossUsd: side === "SHORT" ? sig.chandelierShortStop4h : sig.chandelierStop4h,
           regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
           rationale: `[IA ${brainUsed} • ${dec.action} ${sizing.reason} • C_RT=${costGuard.estimatedRoundTripCostPct}%] ${dec.quant_reason}`.slice(0, 480),

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { AlphaMaxEquityChart, ArenaEquityChart, KalmanChart, MonteCarloFanChart } from "./CryptoCharts";
 import LiveProfitCockpit from "./LiveProfitCockpit";
+import { PAPER_DEFAULT_HALF_SPREAD_BPS, PAPER_MIN_ENTRY_USD, PAPER_TAKER_FEE_BPS } from "@/lib/crypto/execution/paper-order-policy";
 
 type TabId = "live" | "alphamax" | "market" | "lab" | "arena" | "paper" | "news";
 
@@ -194,7 +195,7 @@ export default function CryptoTradingApp() {
   const [analysisErr, setAnalysisErr] = useState<string | null>(null);
 
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
-  const [orderNotional, setOrderNotional] = useState("300");
+  const [orderNotional, setOrderNotional] = useState(String(PAPER_MIN_ENTRY_USD));
   const [orderSl, setOrderSl] = useState("");
   const [orderTp, setOrderTp] = useState("");
   const [orderEmotion, setOrderEmotion] = useState<"CALME" | "PEUR" | "FOMO" | "IMPULSION">("CALME");
@@ -1282,8 +1283,8 @@ export default function CryptoTradingApp() {
                 </div>
               </div>
               <label className="block">
-                Montant ($)
-                <input value={orderNotional} onChange={(e) => setOrderNotional(e.target.value)} className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5" />
+                {orderSide === "BUY" ? `Montant ($, minimum ${PAPER_MIN_ENTRY_USD} $)` : "Montant à vendre ($)"}
+                <input inputMode="decimal" value={orderNotional} onChange={(e) => setOrderNotional(e.target.value)} className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5" />
               </label>
               {orderSide === "BUY" && (
                 <div className="grid grid-cols-2 gap-2">
@@ -1302,13 +1303,26 @@ export default function CryptoTradingApp() {
                   onClick={() => {
                     const p = selected.lastPriceUsd!;
                     const sl = p * (1 + snap.tailRisk.value.cvar99DailyPct / 100 * 2);
-                    setOrderSl(sl.toPrecision(6));
                     const riskFrac = (p - sl) / p;
+                    if (!Number.isFinite(riskFrac) || riskFrac <= 0 || sl <= 0) {
+                      showToast("err", "Le CVaR ne permet pas de calculer un stop valide.");
+                      return;
+                    }
+                    const heldUsd = state.paper.positions.find((pos) => pos.assetKey === selectedKey)?.marketValueUsd ?? 0;
+                    const baseCostFrac = 2 * (PAPER_TAKER_FEE_BPS + PAPER_DEFAULT_HALF_SPREAD_BPS) / 10_000;
                     const maxNotional = Math.min(
-                      state.paper.totalEquityUsd * 0.05,
-                      riskFrac > 0 ? (state.paper.totalEquityUsd * 0.01) / riskFrac : state.paper.totalEquityUsd * 0.05
+                      state.paper.cashUsd,
+                      state.paper.totalEquityUsd * 0.05 - heldUsd,
+                      state.paper.totalEquityUsd * 0.01 / (riskFrac + baseCostFrac),
                     );
-                    setOrderNotional(Math.max(10, Math.floor(maxNotional)).toString());
+                    const suggestedUsd = Math.floor(Math.max(0, maxNotional) * 100) / 100;
+                    if (suggestedUsd < PAPER_MIN_ENTRY_USD) {
+                      setOrderNotional("");
+                      showToast("err", `Taille admissible : ${suggestedUsd.toFixed(2)} $. Minimum d’achat simulé : ${PAPER_MIN_ENTRY_USD} $.`);
+                      return;
+                    }
+                    setOrderSl(sl.toPrecision(6));
+                    setOrderNotional(suggestedUsd.toFixed(2));
                   }}
                   className="w-full rounded border border-fuchsia-500/40 px-2 py-1.5 text-fuchsia-200 hover:bg-fuchsia-500/10"
                 >

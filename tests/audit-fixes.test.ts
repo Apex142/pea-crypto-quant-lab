@@ -22,6 +22,34 @@ describe("Audit Fixes — Crypto Paper Engine, Online ML, Security & PEA Invaria
     process.env.APP_API_SECRET = origEnv.APP_API_SECRET;
   });
 
+  it.each([
+    ["BUY", "SELL", 8.31, 45],
+    ["SHORT", "COVER", 6.90, 150],
+  ] as const)("fills a small %s with fees and can %s its entire remaining position below $5", (open, close, amount, exitPrice) => {
+    const db = openCryptoDatabase(":memory:");
+    try {
+      const base = { assetKey: "coingecko:solana:native:-", symbol: "SOL", orderType: "MARKET", riskProfile: "CONVEXITY" } as const;
+      expect(() => executePaperOrder(db, {
+        ...base, side: open, clientRequestId: "BELOW_MINIMUM", notionalUsd: 4.99, currentPriceUsd: 100,
+      })).toThrow(/5 \$/);
+      const fill = executePaperOrder(db, {
+        ...base, side: open, clientRequestId: "SMALL_ENTRY", notionalUsd: amount, currentPriceUsd: 100,
+        stopLossUsd: open === "BUY" ? 90 : 110,
+      });
+      expect(fill.feeUsd).toBeCloseTo(amount * 0.001, 4);
+      expect(fill.slippageBps).toBeGreaterThan(0);
+      const exited = executePaperOrder(db, {
+        ...base, side: close, clientRequestId: "SMALL_EXIT", closeAll: true, currentPriceUsd: exitPrice,
+      });
+      expect(exited.status).toBe("FILLED");
+      expect(exited.feeUsd).toBeGreaterThan(0);
+      const final = getPaperPortfolioProjection(db);
+      expect(final.positions).toHaveLength(0);
+      expect(final.invariantBalanced).toBe(true);
+      expect(final.cashUsd).toBeLessThan(100 - fill.feeUsd - exited.feeUsd);
+    } finally { db.close(); }
+  });
+
   it("clears stale SL/TP on full close and prevents resurrection on re-entry", () => {
     const db = openCryptoDatabase(":memory:");
     resetPaperPortfolio(db, 10_000);

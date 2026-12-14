@@ -117,9 +117,13 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
             if (payload.mlSummary) setMlSummary(payload.mlSummary);
             if (payload.quantMetrics) setQuantMetrics(payload.quantMetrics);
             setLastRunAtIso(payload.controlState?.lastRunAt ?? new Date().toISOString());
+            const cash = payload.portfolio?.cashUsd;
+            const equity = payload.portfolio?.totalEquityUsd;
+            const capital = Number.isFinite(cash) && Number.isFinite(equity)
+              ? ` • ${cash.toFixed(2)} $ disponibles sur ${equity.toFixed(2)} $` : "";
             const st = payload.contextStats;
             setMsg(
-              `Agent Autonome (${payload.brainUsed}) : ${payload.ordersExecuted} ordre(s) • Régime ${payload.regime} • Contexte : ${st?.candidatesAnalyzed ?? 0} cryptos, ${st?.orderbooksFetched ?? 0} carnets, ${st?.newsCount ?? 0} actus.`
+              `Agent Autonome (${payload.brainUsed}) : ${payload.ordersExecuted} ordre(s) • Régime ${payload.regime}${capital} • Contexte : ${st?.candidatesAnalyzed ?? 0} cryptos, ${st?.orderbooksFetched ?? 0} carnets, ${st?.newsCount ?? 0} actus.`
             );
             await onRefreshRef.current();
           },

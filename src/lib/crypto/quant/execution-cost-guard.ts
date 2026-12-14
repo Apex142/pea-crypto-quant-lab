@@ -1,5 +1,6 @@
 import { OrderBookMicro } from "../ai/brains/types";
 import { IntradayBreakoutSignal } from "../execution/live-autopilot";
+import { PAPER_DEFAULT_HALF_SPREAD_BPS, PAPER_TAKER_FEE_BPS } from "../execution/paper-order-policy";
 
 export interface PreTradeCostAssessment {
   allowed: boolean;
@@ -11,7 +12,7 @@ export interface PreTradeCostAssessment {
   reason?: string;
 }
 
-const FEE_ROUND_TRIP_PCT = 0.20; // 0.10% taker entry + 0.10% taker exit
+const FEE_ROUND_TRIP_PCT = 2 * PAPER_TAKER_FEE_BPS / 100;
 const MAX_ALLOWED_SPREAD_PCT = 0.35; // 35 bps max bid-ask spread before rejecting illiquid fills
 
 /**
@@ -30,7 +31,8 @@ export function assessPreTradeExecutionCost(params: {
 }): PreTradeCostAssessment {
   const { signal, side, orderBook, fundingPct = 0, mlActive, expectedRawReturnPct } = params;
 
-  const spreadPct = orderBook ? Math.max(0.01, orderBook.spreadBps / 100) : 0.05;
+  const spreadPct = orderBook && Number.isFinite(orderBook.spreadBps) && orderBook.spreadBps >= 0
+    ? Math.max(0.01, orderBook.spreadBps / 100) : 2 * PAPER_DEFAULT_HALF_SPREAD_BPS / 100;
   if (spreadPct > MAX_ALLOWED_SPREAD_PCT) {
     return {
       allowed: false,
@@ -59,7 +61,7 @@ export function assessPreTradeExecutionCost(params: {
   const minRequiredGrossPct = Number((estimatedRoundTripCostPct * 1.5).toFixed(3));
   const signedExpectedGross = side === "SHORT" ? -expectedRawReturnPct : expectedRawReturnPct;
 
-  if (mlActive && signedExpectedGross < -0.10) {
+  if (mlActive && (!Number.isFinite(signedExpectedGross) || signedExpectedGross < minRequiredGrossPct)) {
     return {
       allowed: false,
       estimatedRoundTripCostPct,
@@ -67,7 +69,7 @@ export function assessPreTradeExecutionCost(params: {
       impactPct,
       fundingCarryPct,
       minRequiredGrossPct,
-      reason: `[Filtre Coût Exécution] Edge brut estimé (${signedExpectedGross.toFixed(2)}%) négatif face aux frais réels C_RT=${estimatedRoundTripCostPct.toFixed(2)}%.`,
+      reason: `[Filtre Coût Exécution] Rendement brut estimé ${signedExpectedGross.toFixed(2)} %, minimum ${minRequiredGrossPct.toFixed(2)} % après marge sur les coûts.`,
     };
   }
 

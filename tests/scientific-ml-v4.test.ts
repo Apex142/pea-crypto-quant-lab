@@ -86,7 +86,7 @@ describe("Scientific Quant ML v4 (Codex + Antigravity 20/20 Upgrade)", () => {
     expect(["STABLE", "DRIFT_ALERT"]).toContain(res.drift.status);
   });
 
-  it("3. Scientific Quarter-Kelly Sizer obeys stop risk cap and refuses < $10 inadmissible orders", () => {
+  it("3. Scientific Quarter-Kelly Sizer obeys the stop risk cap and refuses sizes below $5", () => {
     const ok = computeScientificKellySizing({
       input: {
         features: { rvol1h: 2, atr4hPct: 3, breakout4h: 1, aboveEma50_4h: 1, orderbookImbalance: 0.4, fundingPct: 0, dispersionPct: 3, btc24hPct: 2 },
@@ -103,12 +103,12 @@ describe("Scientific Quant ML v4 (Codex + Antigravity 20/20 Upgrade)", () => {
       bandit: { recommendedArm: "MOMENTUM_LONG", sizingTilt: 1.1, arms: [], rationale: "" },
       drift: { status: "STABLE", pageHinkleyStat: 0.1, threshold: 0.45, riskDampener: 1.0, detail: "" },
     });
-    expect(ok.notionalUsd).toBeGreaterThanOrEqual(10);
+    expect(ok.notionalUsd).toBeGreaterThanOrEqual(5);
     expect(ok.notionalUsd).toBeLessThanOrEqual(42);
     expect(ok.reason).toContain("A+ Kelly0.4");
     expect(ok.kellyFraction).toBeGreaterThan(0);
 
-    // Wide 35% stop -> risk cap ($7.94) < $10 minimum -> MUST stay cash (0), NEVER round up!
+    // Wide stop leaves less than the $5 opening floor even before rounding.
     const refused = computeScientificKellySizing({
       input: {
         features: { rvol1h: 2, atr4hPct: 15, breakout4h: 1, aboveEma50_4h: 1, orderbookImbalance: 0.4, fundingPct: 0, dispersionPct: 3, btc24hPct: 2 },
@@ -117,7 +117,7 @@ describe("Scientific Quant ML v4 (Codex + Antigravity 20/20 Upgrade)", () => {
         cashUsd: 80,
         currentGrossExposureUsd: 20,
         requestedAllocPct: 30,
-        stopDistanceFrac: 0.35,
+        stopDistanceFrac: 0.6,
       },
       promotionStatus: "ACTIVE",
       probs: { pLong: 0.7, pFlat: 0.2, pShort: 0.1, edgeLong: 0.6, edgeShort: -0.6, entropy: 0.6 },

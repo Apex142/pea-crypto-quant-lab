@@ -59,6 +59,7 @@ export interface KellySizingInput {
   currentGrossExposureUsd: number;
   requestedAllocPct: number;
   stopDistanceFrac: number;
+  roundTripCostPct?: number;
 }
 
 export interface KellySizingResult {

@@ -37,12 +37,12 @@ function makeSamples(n = 72): TrainingSample[] {
 afterEach(() => vi.useRealTimers());
 
 describe("ML policy regression protection", () => {
-  it("never raises a reduced allocation to an exchange minimum or above the caller's cap", () => {
-    for (const requestedAllocPct of [0, 1, 5, 9.99, 10, 12, 20]) {
+  it("admits small positions without rounding up to the simulation minimum", () => {
+    for (const requestedAllocPct of [0, 1, 4.999, 5, 6.90, 8.31, 10, 12, 20]) {
       const result = computeScientificKellySizing({ ...sizingBase,
         input: { ...sizingBase.input, requestedAllocPct } });
       expect(result.notionalUsd).toBeLessThanOrEqual(requestedAllocPct);
-      if (requestedAllocPct < 10) expect(result.notionalUsd).toBe(0);
+      expect(result.notionalUsd).toBe(requestedAllocPct < 5 ? 0 : requestedAllocPct);
     }
   });
 

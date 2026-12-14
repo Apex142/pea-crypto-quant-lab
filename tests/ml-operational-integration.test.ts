@@ -48,17 +48,25 @@ describe("Operational ML integration", () => {
     db.close();
   });
 
-  it("refuses an inadmissibly small allocation without raising it to 12 percent", () => {
-    for (const alloc of [0, 5]) {
+  it("uses the admissible size in the autonomous cycle without raising it to the opening floor", () => {
+    for (const alloc of [0, 4.99, 5, 6.90, 8.31]) {
       const { db, signal, model, decision } = fixture();
       decision.decisions[0].allocation_pct = alloc;
       const result = executeValidatedDecisions({ db, aiOut: decision, brainUsed: "TEST",
         sigBySym: new Map([["SOL", signal]]), orderBooks: new Map(), mlModel: model,
         currentFearGreed: 50, getFeatures: () => feature });
-      expect(result.ordersExecuted).toBe(0);
-      expect(result.actionsExecuted.join(" ")).toContain("Taille");
-      expect(getPaperPortfolioProjection(db).cashUsd).toBe(100);
-      db.close();
+      try {
+        expect(result.ordersExecuted).toBe(alloc < 5 ? 0 : 1);
+        const order = db.prepare("SELECT requested_notional_usd, fee_usd FROM paper_orders").get();
+        if (alloc < 5) {
+          expect(result.actionsExecuted.join(" ")).toContain("Taille");
+          expect(order).toBeUndefined();
+        } else {
+          expect(order).toMatchObject({ requested_notional_usd: alloc });
+          expect(order).toHaveProperty("fee_usd", expect.closeTo(alloc * 0.001, 4));
+        }
+        expect(getPaperPortfolioProjection(db).cashUsd).toBeCloseTo(alloc < 5 ? 100 : 100 - alloc, 2);
+      } finally { db.close(); }
     }
   });
 
