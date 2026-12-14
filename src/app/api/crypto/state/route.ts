@@ -1,3 +1,4 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
@@ -5,7 +6,7 @@ import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function GETHandler() {
   try {
     await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
@@ -63,3 +64,5 @@ export async function GET() {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur état crypto" }, { status: 500 });
   }
 }
+
+export const GET = withCryptoRoute(GETHandler, false);

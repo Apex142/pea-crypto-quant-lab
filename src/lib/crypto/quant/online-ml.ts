@@ -12,20 +12,17 @@ import {
   OnlineMlModelSummary,
 } from "./ml/types";
 import {
-  computeNormalizedEntropy,
   predictWithParams,
   PRIOR_B,
   PRIOR_W,
   vectorizeFeatures,
 } from "./ml/features";
-import { calibrateTemperature } from "./ml/softmax-ridge";
 import { loadRecentEvaluatedExperiences } from "./ml/experience-repo";
 import { computeRegimeBandit } from "./ml/regime-bandit";
 import { buildTrainingSamples, evaluatePromotionGate } from "./ml/promotion-gate";
-import { fitHuberReturnHead, predictExpectedReturnFromHead } from "./ml/return-head";
-import { fitHedgeEnsembleAndDrift } from "./ml/hedge-drift";
+import { predictExpectedReturnFromHead } from "./ml/return-head";
+import { fitCandidateModel, predictEnsembleProbs } from "./ml/candidate-model";
 import { computeScientificKellySizing } from "./ml/position-sizer";
-import { autoTuneHyperparams } from "./ml/meta-tuner";
 
 export type {
   BanditArmId,
@@ -55,30 +52,23 @@ export { evaluateMaturedMlExperiences, recordMlExperience } from "./ml/experienc
  */
 export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary {
   const { totalRecorded, evalRows } = loadRecentEvaluatedExperiences(db, 1200);
-  const bandit = computeRegimeBandit(evalRows);
+  const candidateBandit = computeRegimeBandit(evalRows);
   const nowMs = Date.now();
   const samples = buildTrainingSamples(evalRows, nowMs);
   const { oosMetrics, promotionStatus, promotionReason } = evaluatePromotionGate(samples, nowMs);
-  const metaParams = autoTuneHyperparams(samples, promotionStatus, nowMs);
-
-  const dual =
-    samples.length >= 8
-      ? fitHedgeEnsembleAndDrift(samples, metaParams.l2Slow, metaParams.l2Fast, nowMs, metaParams.fastHalfLifeDays)
-      : {
-          slow: { W: PRIOR_W, B: PRIOR_B },
-          fast: { W: PRIOR_W, B: PRIOR_B },
-          summary: { slowWeight: 0.65, fastWeight: 0.35, timestampBucketsEvaluated: 0 },
-          drift: {
-            status: "STABLE" as const,
-            pageHinkleyStat: 0,
-            threshold: 0.45,
-            riskDampener: 1.0,
-            detail: "Priors bayésiens actifs (échantillon initial < 8).",
-          },
-        };
-
-  const finalT = samples.length >= 16 ? calibrateTemperature(samples) : 1.0;
-  const returnHead = fitHuberReturnHead(samples, promotionStatus === "ACTIVE" ? 5.5 : 9.0, 65, 0.05);
+  const candidate = fitCandidateModel(samples, nowMs);
+  const { dual, metaParams, returnHead } = candidate;
+  const finalT = candidate.temperature;
+  // Classifier promotion does not validate the separate bandit trading policy.
+  // Keep the latter observational until a policy replay proves its own value.
+  const bandit = {
+    recommendedArm: "DEFENSIVE_CASH" as const, sizingTilt: 1, arms: [],
+    rationale: "Bandit observé uniquement : aucune politique Bandit validée sur les exécutions réelles simulées.",
+  };
+  const liveDrift = promotionStatus === "ACTIVE" ? dual.drift : {
+    ...dual.drift, status: "STABLE" as const, riskDampener: 1,
+    detail: "ML SHADOW : dérive observée uniquement, aucune modification du risque mécanique.",
+  };
 
   const { slowWeight, fastWeight } = dual.summary;
   const featureWeights: Record<string, number> = {};
@@ -98,33 +88,8 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
 
   const predictProbs = (f: MlFeatureVector): MlTriClassProbs => {
     const x = vectorizeFeatures(f);
-    const pSlow = predictWithParams(x, dual.slow.W, dual.slow.B, finalT);
-    const pFast = predictWithParams(x, dual.fast.W, dual.fast.B, finalT);
-    const rawLong = slowWeight * pSlow.pLong + fastWeight * pFast.pLong;
-    const rawFlat = slowWeight * pSlow.pFlat + fastWeight * pFast.pFlat;
-    const rawShort = Math.max(0, 1 - rawLong - rawFlat);
-
-    if (promotionStatus === "SHADOW") {
-      const pPrior = predictWithParams(x, PRIOR_W, PRIOR_B, 1.0);
-      const pLong = Number((0.75 * pPrior.pLong + 0.25 * rawLong).toFixed(4));
-      const pFlat = Number((0.75 * pPrior.pFlat + 0.25 * rawFlat).toFixed(4));
-      const pShort = Number(Math.max(0, 1 - pLong - pFlat).toFixed(4));
-      return {
-        pLong, pFlat, pShort,
-        edgeLong: Number((pLong - pShort).toFixed(4)),
-        edgeShort: Number((pShort - pLong).toFixed(4)),
-        entropy: computeNormalizedEntropy(pLong, pFlat, pShort),
-      };
-    }
-    const pLong = Number(rawLong.toFixed(4));
-    const pFlat = Number(rawFlat.toFixed(4));
-    const pShort = Number(rawShort.toFixed(4));
-    return {
-      pLong, pFlat, pShort,
-      edgeLong: Number((pLong - pShort).toFixed(4)),
-      edgeShort: Number((pShort - pLong).toFixed(4)),
-      entropy: computeNormalizedEntropy(pLong, pFlat, pShort),
-    };
+    return promotionStatus === "SHADOW" ? predictWithParams(x, PRIOR_W, PRIOR_B, 1)
+      : predictEnsembleProbs(x, dual, finalT);
   };
 
   const predictWinProb = (f: MlFeatureVector, side: "LONG" | "SHORT" = "LONG"): number => {
@@ -133,7 +98,8 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
   };
 
   const predictExpectedReturn = (f: MlFeatureVector, side: "LONG" | "SHORT" = "LONG"): ExpectedReturnPrediction =>
-    predictExpectedReturnFromHead(vectorizeFeatures(f), returnHead, side);
+    promotionStatus === "ACTIVE" ? predictExpectedReturnFromHead(vectorizeFeatures(f), returnHead, side)
+      : { expectedRawReturnPct: 0, expectedNetReturnPct: 0, lowerBoundNetPct: 0, residualVolPct: 2.8, positiveExpectancy: false };
 
   const computeSizingMultiplier = (f: MlFeatureVector, side: "LONG" | "SHORT"): number => {
     if (promotionStatus !== "ACTIVE") return 1.0;
@@ -150,11 +116,11 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
       probs: predictProbs(input.features),
       expRet: predictExpectedReturn(input.features, input.side),
       bandit,
-      drift: dual.drift,
+      drift: liveDrift,
     });
 
   return {
-    modelVersion: "DualHead-MetaTuned-Hedge-Kelly-v5",
+    modelVersion: candidate.recipeVersion,
     promotionStatus,
     promotionReason,
     trainedSamples: samples.length,
@@ -166,7 +132,8 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     oosMetrics,
     bandit,
     ensemble: dual.summary,
-    drift: dual.drift,
+    drift: liveDrift,
+    candidateDiagnostics: { bandit: candidateBandit, drift: dual.drift, temperature: finalT },
     metaParams,
     featureWeights,
     longWeights,
@@ -181,6 +148,8 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
       createdAt: m.created_at,
     })),
     predictProbs,
+    predictCandidateProbs: (f) => predictEnsembleProbs(vectorizeFeatures(f), dual, finalT),
+    predictCandidateExpectedReturn: (f, side = "LONG") => predictExpectedReturnFromHead(vectorizeFeatures(f), returnHead, side),
     predictWinProb,
     predictExpectedReturn,
     computeSizingMultiplier,

@@ -51,14 +51,9 @@ export async function runAutonomousAiTradingCycle(
   const sectorPerf24h = computeSectorPerf24h(quotes);
 
   emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 24...`, 30);
-  let newsTimer: ReturnType<typeof setTimeout> | null = null;
-  const newsWithCap = Promise.race([
-    maybeRefreshNewsAndMacro(
-      db,
-      quotes.slice(0, 8).map((q) => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
-    ).catch(() => false),
-    new Promise<boolean>((resolve) => { newsTimer = setTimeout(() => resolve(false), 5_500); }),
-  ]).finally(() => { if (newsTimer) clearTimeout(newsTimer); });
+  const newsWithCap = maybeRefreshNewsAndMacro(
+    db, quotes.slice(0, 8).map(q => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
+  ).catch(() => false);
   const [didSyncNews, mechScan] = await Promise.all([
     newsWithCap,
     runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 5, preloadedQuotes: quotes }),
@@ -123,7 +118,7 @@ export async function runAutonomousAiTradingCycle(
   const cfgModel = db.prepare("SELECT value FROM crypto_config WHERE key = 'codex_model'").get() as { value: string } | undefined;
   const brainChain = options.brainChain ?? new TradingBrainChain();
   const { output: aiOut, brainUsed } = await brainChain.execute(options.preferredBrain ?? "AUTO", {
-    prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
+    deadlineAtMs: Date.parse(now) + 50_000, prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
     btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, emit,
   });
   const posDirBySym = new Map(projForAi.positions.map((p) => [p.symbol.toUpperCase(), p.direction]));

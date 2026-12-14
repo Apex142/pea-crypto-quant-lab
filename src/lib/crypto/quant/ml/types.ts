@@ -83,6 +83,14 @@ export interface OnlineMlOosMetrics {
   returnHitRateOosPct?: number | null;
   oosIndependentBlocks?: number;
   brierSkillLcb90?: number | null;
+  validatedRecipeVersion?: string;
+  returnMaeBaselineOosPct?: number | null;
+  opportunityNetReturnOosPct?: number | null;
+  opportunityNetReturnLcb90Pct?: number | null;
+  economicTradeSamples?: number;
+  brierMechanicalPriorOos?: number | null;
+  brierSkillVsMechanical?: number | null;
+  brierMechanicalSkillLcb90?: number | null;
 }
 
 export type BanditArmId = "MOMENTUM_LONG" | "MEAN_REVERT_LONG" | "BREAKDOWN_SHORT" | "DEFENSIVE_CASH";
@@ -122,6 +130,7 @@ export interface OnlineMlModelSummary {
     innerValBrier: number | null;
     tuned: boolean;
   };
+  candidateDiagnostics?: { bandit: RegimeBanditSummary; drift: DriftMonitorSummary; temperature: number };
   featureWeights: Record<string, number>;
   longWeights: Record<string, number>;
   shortWeights: Record<string, number>;
@@ -135,6 +144,8 @@ export interface OnlineMlModelSummary {
     createdAt: string;
   }>;
   predictProbs: (f: MlFeatureVector) => MlTriClassProbs;
+  predictCandidateProbs?: (f: MlFeatureVector) => MlTriClassProbs;
+  predictCandidateExpectedReturn?: (f: MlFeatureVector, side?: "LONG" | "SHORT") => ExpectedReturnPrediction;
   predictWinProb: (f: MlFeatureVector, side?: "LONG" | "SHORT") => number;
   predictExpectedReturn: (f: MlFeatureVector, side?: "LONG" | "SHORT") => ExpectedReturnPrediction;
   computeSizingMultiplier: (f: MlFeatureVector, side: "LONG" | "SHORT") => number;

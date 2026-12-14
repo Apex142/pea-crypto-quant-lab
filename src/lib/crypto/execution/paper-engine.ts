@@ -1,3 +1,4 @@
+import { archivePaperSession } from "./session-archive";
 import Database from "better-sqlite3";
 import {
   atomicToFloat,
@@ -300,6 +301,14 @@ export function executePaperOrder(
         ? refPrice * (1 + slippageBps / 10_000)
         : refPrice * (1 - slippageBps / 10_000);
 
+    if (input.orderType === "LIMIT") {
+      const isBuySide = input.side === "BUY" || input.side === "COVER";
+      const violatesLimit = isBuySide ? execPrice > input.limitPriceUsd! : execPrice < input.limitPriceUsd!;
+      if (violatesLimit) {
+        throw new Error(`Ordre LIMIT ${input.side} non exécutable après spread et glissement : prix ${execPrice} $, limite ${input.limitPriceUsd} $.`);
+      }
+    }
+
     const feeUsd = input.notionalUsd * (feeBps / 10_000);
     const feeMicro = usdToMicro(feeUsd);
 
@@ -551,6 +560,7 @@ export function resetPaperPortfolio(db: Database.Database, virtualCapitalUsd = 1
   const cap = Math.max(50, Math.min(1_000_000, virtualCapitalUsd));
   const now = new Date().toISOString();
   withCryptoTransaction(db, () => {
+    archivePaperSession(db, now);
     db.prepare("DELETE FROM paper_postings").run();
     db.prepare("DELETE FROM paper_ledger_entries").run();
     db.prepare("DELETE FROM paper_orders").run();

@@ -1,3 +1,4 @@
+import { withCryptoRoute, withCryptoState } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import {
@@ -5,7 +6,6 @@ import {
   hydrateCryptoDbFromCloud,
   persistCryptoDbToCloud,
 } from "@/lib/crypto/db/cloud-sync";
-import { tryAcquireCloudCycleLease } from "@/lib/crypto/db/pg-pool";
 import { getPaperPortfolioProjection, resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
 import {
@@ -27,7 +27,7 @@ import { verifyMutationRequest } from "@/lib/security/api-auth";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-export async function GET() {
+async function GETHandler() {
   try {
     await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
@@ -57,7 +57,7 @@ export async function GET() {
   }
 }
 
-export async function PATCH(req: Request) {
+async function PATCHHandler(req: Request) {
   try {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
@@ -116,6 +116,7 @@ export async function POST(req: Request) {
       };
 
       try {
+        const result = await withCryptoState(async () => {
         await hydrateCryptoDbFromCloud();
         const db = getCryptoDb();
         if (startFresh100) {
@@ -126,16 +127,7 @@ export async function POST(req: Request) {
           setAutonomousControlState(db, { enabled: enableAutonomous, brain: preferredBrain, cadenceMin });
         }
 
-        let fenceToken: number | undefined;
-        if (!startFresh100) {
-          const lease = await tryAcquireCloudCycleLease(75, "ui");
-          if (!lease.acquired) {
-            send("error", { error: "Un cycle IA cloud est déjà en cours (verrou distribué actif — réessaie dans quelques secondes)." });
-            return;
-          }
-          fenceToken = lease.fenceToken;
-        }
-
+        const fenceToken = undefined;
         const report = await runAutonomousAiTradingCycle(db, {
           preferredBrain,
           onProgress: (ev) => send("progress", ev),
@@ -155,7 +147,7 @@ export async function POST(req: Request) {
         }
 
         const ml = trainOnlineMlModel(db);
-        send("result", {
+        return {
           ...report,
           controlState,
           cloudSync: getCloudSyncDiagnostics(),
@@ -163,7 +155,9 @@ export async function POST(req: Request) {
           cycles: loadRecentAiCycles(db, 15),
           mlSummary: serializeMlSummary(ml),
           quantMetrics: computeLiveQuantMetrics(db, report.portfolio),
-        });
+        };
+        }, true);
+        send("result", result);
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur cycle agent autonome" });
       } finally {
@@ -185,3 +179,6 @@ export async function POST(req: Request) {
     },
   });
 }
+
+export const GET = withCryptoRoute(GETHandler);
+export const PATCH = withCryptoRoute(PATCHHandler, true);

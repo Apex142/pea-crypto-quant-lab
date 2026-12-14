@@ -18,16 +18,18 @@ export default function LiveQuantMetricsBar({
       {quantMetrics && (
         <>
           <div className="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-2">
-            <div className="text-[10px] text-slate-400">Sharpe / Sortino Live</div>
+            <div className="text-[10px] text-slate-400">Sharpe / Sortino · 15 min</div>
             <div className="font-mono font-bold text-slate-100">
               {quantMetrics.sharpeProxy ?? "—"} / {quantMetrics.sortinoProxy ?? "—"}
             </div>
+            <div className="text-[9px] text-slate-500">Non annualisés · {quantMetrics.returnPeriods ?? 0} périodes{quantMetrics.missingReturnPeriods > 0 ? ` · ${quantMetrics.missingReturnPeriods} manquantes` : ""}</div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-2">
-            <div className="text-[10px] text-slate-400">Profit Factor / WR</div>
+            <div className="text-[10px] text-slate-400">PF / réussite · positions clôturées</div>
             <div className="font-mono font-bold text-emerald-300">
-              {quantMetrics.profitFactor ?? "—"}× • {quantMetrics.winRateRealizedPct != null ? `${quantMetrics.winRateRealizedPct}%` : "—"}
+              {quantMetrics.profitFactorNoLosses ? "∞" : quantMetrics.profitFactor ?? "—"}× • {quantMetrics.winRateRealizedPct != null ? `${quantMetrics.winRateRealizedPct}%` : "—"}
             </div>
+            <div className="text-[9px] text-slate-500">{quantMetrics.closedTrades ?? 0} clôtures · frais inclus{quantMetrics.accountingComplete === false ? " · données incomplètes" : ""}</div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-2">
             <div className="text-[10px] text-slate-400">Max DD / Frais Cumulés</div>
@@ -37,11 +39,12 @@ export default function LiveQuantMetricsBar({
           </div>
           <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/15 px-2.5 py-2">
             <div className="flex items-center gap-1 text-[10px] text-emerald-300">
-              <ShieldCheck className="h-3 w-3" /> Pertes Évitées (Shadow)
+              <ShieldCheck className="h-3 w-3" /> Signaux bloqués · hypothèses
             </div>
             <div className="font-mono font-bold text-emerald-200">
-              {quantMetrics.shadowSavedCount} veto(s) • +{quantMetrics.shadowSavedReturnPct}%
+              {quantMetrics.shadowSavedCount} pertes / {quantMetrics.shadowMissedCount ?? 0} gains
             </div>
+            <div className="text-[9px] text-slate-500">Sommes non pondérées : {quantMetrics.shadowSavedReturnPct}% évités / {quantMetrics.shadowMissedReturnPct ?? 0}% manqués. Hors rendement du portefeuille.</div>
           </div>
         </>
       )}

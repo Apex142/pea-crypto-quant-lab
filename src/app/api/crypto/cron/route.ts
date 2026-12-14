@@ -1,7 +1,7 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
-import { tryAcquireCloudCycleLease } from "@/lib/crypto/db/pg-pool";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
 import { getAutonomousControlState, setAutonomousControlState } from "@/lib/crypto/ai/autonomous-state";
 import { runFastSentinelCheck } from "@/lib/crypto/execution/fast-sentinel";
@@ -17,7 +17,7 @@ export const maxDuration = 60;
  * - Ultra-fast Sentinel (`?mode=sentinel` or automatic between full cycles): 0 LLM quota,
  *   checks live stops (+1R breakeven / trailing / breach) & Black-Swan news shocks in ~1-2s!
  */
-export async function GET(req: Request) {
+async function GETHandler(req: Request) {
   try {
     const authCheck = verifyCronRequest(req);
     if (!authCheck.ok) {
@@ -27,15 +27,7 @@ export async function GET(req: Request) {
     const force = url.searchParams.get("force") === "1" && authCheck.forceAllowed;
     const sentinelOnly = url.searchParams.get("mode") === "sentinel";
 
-    const lease = await tryAcquireCloudCycleLease(sentinelOnly ? 20 : 75, sentinelOnly ? "sentinel" : force ? "cron_force" : "cron");
-    if (!lease.acquired) {
-      return NextResponse.json({
-        ok: true,
-        skipped: true,
-        reason: "Cycle ou sentinelle déjà en cours sur un autre worker cloud (verrou distribué actif).",
-      });
-    }
-    const fenceToken = lease.fenceToken;
+    const fenceToken = undefined;
     const hydration = await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const control = getAutonomousControlState(db);
@@ -126,5 +118,8 @@ export async function GET(req: Request) {
     );
   }
 }
+
+
+export const GET = withCryptoRoute(GETHandler, false);
 
 export const POST = GET;

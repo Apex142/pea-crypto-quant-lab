@@ -381,7 +381,7 @@ function simulateAlphaMaxBook(params: {
 
   // Pending target allocations decided at close(t-1), executed at open(t)
   let pendingTargets: Array<{ idx: number; targetWeight: number; engine: Pos["engine"] }> = [];
-  let pendingExits = new Set<number>();
+  const pendingExits = new Set<number>();
 
   for (let t = warmup; t < dates.length; t++) {
     // 1) Execute pending exits at open(t)

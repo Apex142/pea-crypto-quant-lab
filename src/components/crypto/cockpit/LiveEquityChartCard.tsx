@@ -183,8 +183,8 @@ export default function LiveEquityChartCard({
               })}
             </div>
             <div className="rounded-lg border border-slate-700 bg-slate-950/70 p-2.5 text-[11px] text-slate-300">
-              Statut : <strong className={tracker.verdict === "PRET_POUR_PASSAGE_REEL" ? "text-emerald-300" : "text-amber-300"}>
-                {tracker.verdict === "PRET_POUR_PASSAGE_REEL" ? "OPÉRATIONNEL (5/5 critères validés)" : tracker.verdict === "AJUSTEMENT_REQUIS" ? "AJUSTEMENT REQUIS (drawdown > 30 %)" : "EN COURS DE VALIDATION LIVE (30 jours)"}
+              Statut : <strong className={tracker.verdict === "VALIDATION_SIMULATION_OK" ? "text-emerald-300" : "text-amber-300"}>
+                {tracker.verdict === "VALIDATION_SIMULATION_OK" ? "OBSERVATION SIMULÉE VALIDÉE — revue de stratégie requise" : tracker.verdict === "AJUSTEMENT_REQUIS" ? "AJUSTEMENT REQUIS (drawdown ≥ 30 %)" : "EN COURS DE VALIDATION LIVE (30 jours)"}
               </strong>
             </div>
           </div>

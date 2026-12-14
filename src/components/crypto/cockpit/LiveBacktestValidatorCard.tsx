@@ -19,6 +19,9 @@ interface ScenarioMetrics {
 }
 
 interface ValidationReport {
+  scopeDisclosure: string;
+  benchmarkDisclosure: string;
+  validationChecks: Array<{ label: string; passed: boolean }>;
   assetsTested: string[];
   totalAssetDays: number;
   startDate: string;
@@ -32,7 +35,7 @@ interface ValidationReport {
   normal1x: ScenarioMetrics;
   stressed2x: ScenarioMetrics;
   leaveOneOutPositiveRatio: string;
-  leaveOneOut: Array<{ droppedAsset: string; stressed2xReturnPct: number; stressed2xSharpe: number }>;
+  leaveOneOut: Array<{ droppedAsset: string; stressed2xReturnPct: number; stressed2xSharpe: number; passesRobustnessGate: boolean }>;
   verdict: "VALIDATED_EDGE_2X" | "MARGINAL_EDGE_1X_ONLY" | "NO_ROBUST_EDGE";
 }
 
@@ -67,7 +70,7 @@ export function LiveBacktestValidatorCard() {
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
           <div>
             <h3 className="text-sm font-semibold text-white">
-              Audit Massif 30 Cryptos × 5,5 Ans (~55 000 jours-actifs • Vol-Target 14% • 1× &amp; 2× Coûts)
+              Validation historique TSMOM quotidien · coûts 1× et 2×
             </h3>
             <p className="text-xs text-slate-400">
               TSMOM [10/30/60j] + Tampon Carver + Vol-Target 30j EWMA • Bougies clôturées t → Exécution t+1 • Leave-Sector-Out
@@ -93,7 +96,7 @@ export function LiveBacktestValidatorCard() {
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-white transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            {loading ? "Audit 30 cryptos (55k j)..." : "Lancer Audit 30 Cryptos"}
+            {loading ? "Validation historique…" : "Lancer Audit 30 Cryptos"}
           </button>
         </div>
       </div>
@@ -106,6 +109,9 @@ export function LiveBacktestValidatorCard() {
 
       {report && (
         <div className="space-y-2.5 text-xs">
+          <p className="text-amber-200">{report.scopeDisclosure}</p>
+          <div className="text-slate-300">Statut : {report.verdict === "VALIDATED_EDGE_2X" ? "Critères historiques 2× validés" : report.verdict === "MARGINAL_EDGE_1X_ONLY" ? "Critères 1× uniquement — robustesse 2× incomplète" : "Avantage robuste non démontré"}</div>
+          <div className="space-y-1 text-slate-400">{report.validationChecks?.map((check) => <div key={check.label}>{check.passed ? "✓" : "○"} {check.label}</div>)}</div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
               <div className="text-slate-400 mb-1">
@@ -148,7 +154,7 @@ export function LiveBacktestValidatorCard() {
                 <span
                   key={x.droppedAsset}
                   className={`px-2 py-0.5 rounded border ${
-                    x.stressed2xReturnPct > 0
+                    x.passesRobustnessGate
                       ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
                       : "border-rose-500/30 bg-rose-500/10 text-rose-300"
                   }`}
@@ -160,6 +166,7 @@ export function LiveBacktestValidatorCard() {
           </div>
 
           <p className="text-[11px] text-slate-400">{report.survivorshipDisclosure}</p>
+          <p className="text-[11px] text-slate-400">{report.benchmarkDisclosure}</p>
         </div>
       )}
     </div>

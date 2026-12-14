@@ -1,3 +1,4 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
@@ -12,7 +13,7 @@ import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
+async function GETHandler(req: Request) {
   try {
     await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
@@ -74,7 +75,7 @@ export async function GET(req: Request) {
   }
 }
 
-export async function POST(req: Request) {
+async function POSTHandler(req: Request) {
   try {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
@@ -121,3 +122,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur Pilote Auto" }, { status: 500 });
   }
 }
+
+export const GET = withCryptoRoute(GETHandler, true);
+
+export const POST = withCryptoRoute(POSTHandler, true);

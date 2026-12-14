@@ -16,10 +16,7 @@ export interface EvaluatedExperienceRow {
   evaluated_at: string | null;
 }
 
-/**
- * Repository Pattern: persists every AI/Quant decision (BUY/SHORT/SELL/COVER/HOLD/SKIP)
- * with immutable point-in-time causal features & position direction.
- */
+/** Persist decision observations with point-in-time features and position direction. */
 export function recordMlExperience(
   db: Database.Database,
   params: {
@@ -127,7 +124,7 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
   const cutoff = new Date(Date.now() - minAgeMinutes * 60_000).toISOString();
   const pending = db
     .prepare(
-      `SELECT e.id, e.asset_key, e.symbol, e.decision_action, e.entry_price_usd, e.features_json, a.last_price_usd
+      `SELECT e.id, e.asset_key, e.symbol, e.decision_action, e.entry_price_usd, e.features_json, e.created_at, a.last_price_usd, a.updated_at AS quote_at
        FROM paper_ml_experiences e
        JOIN crypto_assets a ON a.asset_key = e.asset_key
        WHERE e.evaluated_at IS NULL AND e.created_at <= ? AND a.last_price_usd IS NOT NULL AND a.last_price_usd > 0
@@ -141,6 +138,8 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
     entry_price_usd: number;
     features_json: string;
     last_price_usd: number;
+    created_at: string;
+    quote_at: string;
   }>;
 
   if (!pending.length) return 0;
@@ -159,7 +158,7 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
   const upd = db.prepare(
     `UPDATE paper_ml_experiences
      SET evaluated_at = ?, realized_price_usd = ?, realized_return_pct = ?, outcome_label = ?, mistake_type = ?, lesson_note = ?
-     WHERE id = ?`
+     , features_json = ? WHERE id = ?`
   );
 
   let evaluated = 0;
@@ -176,7 +175,14 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
       const holdDir: "LONG" | "SHORT" = parsedDir ?? openDirs.get(row.asset_key) ?? "LONG";
       const effectiveAction = shadowBlocked ? `SHADOW_BLOCKED_${shadowBlocked}` : row.decision_action;
       const { outcome, mistakeType, lesson } = scoreOutcomeAndMistake(effectiveAction, holdDir, row.symbol, retPct);
-      upd.run(now, row.last_price_usd, Number(retPct.toFixed(3)), outcome, mistakeType, lesson, row.id);
+      const ageMin = (Date.parse(now) - Date.parse(row.created_at)) / 60_000;
+      const quoteAgeMin = (Date.parse(now) - Date.parse(row.quote_at)) / 60_000;
+      let metadata: Record<string, unknown> = {};
+      try { metadata = JSON.parse(row.features_json); } catch { /* malformed sample is ineligible */ }
+      metadata._labelHorizonMinutes = Number(ageMin.toFixed(3));
+      metadata._labelEligible = Number.isFinite(ageMin) && ageMin >= minAgeMinutes && ageMin <= minAgeMinutes + 30 &&
+        Number.isFinite(quoteAgeMin) && quoteAgeMin >= -1 && quoteAgeMin <= 5 && row.entry_price_usd > 0;
+      upd.run(now, row.last_price_usd, Number(retPct.toFixed(3)), outcome, mistakeType, lesson, JSON.stringify(metadata), row.id);
       evaluated++;
     }
   });

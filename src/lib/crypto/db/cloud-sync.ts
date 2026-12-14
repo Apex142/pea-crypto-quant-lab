@@ -1,188 +1,105 @@
-import fs from "fs";
-import path from "path";
-import zlib from "zlib";
+import fs from "node:fs";
 import Database from "better-sqlite3";
 import { getCryptoDb, getCryptoDbPath, resetCachedCryptoDbConnection } from "./client";
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
-import {
-  ensurePgTables,
-  getPgPool,
-  getPostgresUrl,
-  isCloudPostgresConfigured,
-  pruneCryptoRetention,
-  resolvePostgresEnv,
-} from "./pg-pool";
+import { ensurePgTables, getPgPool, resolvePostgresEnv } from "./pg-pool";
+import { compressedDatabase, installDatabaseSnapshot } from "../../db/snapshot-files";
+import { getStateContext } from "../../db/state-lock";
+export { getPostgresUrl, isCloudPostgresConfigured, resolvePostgresEnv } from "./pg-pool";
 
-export { getPostgresUrl, isCloudPostgresConfigured, resolvePostgresEnv };
-
+let lastHydratedRevision: string | null = null;
 let lastHydratedUpdatedAt: string | null = null;
 let lastCloudError: string | null = null;
-let hydrateInFlight: Promise<{ hydrated: boolean; provider: string; error?: string }> | null = null;
-const PG_SYNC_LOCK_KEY = 8421901;
-
+export function invalidateCryptoHydration() { lastHydratedRevision = null; lastHydratedUpdatedAt = null; }
 export function getCloudSyncDiagnostics() {
-  const env = resolvePostgresEnv();
-  return {
-    configured: Boolean(env),
-    envKey: env ? "POSTGRES_CONFIGURED" : null,
-    lastHydratedUpdatedAt,
-    lastError: lastCloudError ? "Erreur de synchronisation Postgres (voir logs serveur)." : null,
-  };
+  return { configured: Boolean(resolvePostgresEnv()), envKey: resolvePostgresEnv() ? "POSTGRES_CONFIGURED" : null,
+    lastHydratedUpdatedAt, lastError: lastCloudError ? "Erreur de synchronisation Postgres (voir logs serveur)." : null };
 }
 
-/**
- * Hydrates crypto-sim.db from Neon/Supabase Postgres whenever the remote snapshot is newer.
- * Uses an in-process mutex + parent mkdir + atomic rename to prevent handle/file races.
- */
-export async function hydrateCryptoDbFromCloud(): Promise<{
-  hydrated: boolean;
-  provider: string;
-  error?: string;
-}> {
-  if (hydrateInFlight) return hydrateInFlight;
-  hydrateInFlight = doHydrateCryptoDbFromCloud().finally(() => {
-    hydrateInFlight = null;
-  });
-  return hydrateInFlight;
-}
-
-async function doHydrateCryptoDbFromCloud(): Promise<{
-  hydrated: boolean;
-  provider: string;
-  error?: string;
-}> {
+export async function hydrateCryptoDbFromCloud(): Promise<{ hydrated: boolean; provider: string; error?: string }> {
   const pool = getPgPool();
   if (!pool) return { hydrated: false, provider: "local_sqlite" };
-
   try {
     await ensurePgTables(pool);
-    const meta = await pool.query<{ updated_at: Date | string }>(
-      "SELECT updated_at FROM crypto_sim_snapshots WHERE id = 'primary' LIMIT 1"
-    );
-    const remoteTs = meta.rows[0]?.updated_at ? new Date(meta.rows[0].updated_at).toISOString() : null;
-    if (!remoteTs) {
-      lastCloudError = null;
-      return { hydrated: false, provider: "postgres_empty_init" };
-    }
-    if (lastHydratedUpdatedAt === remoteTs && fs.existsSync(getCryptoDbPath())) {
-      lastCloudError = null;
-      return { hydrated: false, provider: "postgres_up_to_date" };
-    }
-
-    const res = await pool.query<{ sqlite_gzip: Buffer }>(
-      "SELECT sqlite_gzip FROM crypto_sim_snapshots WHERE id = 'primary' LIMIT 1"
-    );
-    if (res.rows[0]?.sqlite_gzip) {
-      const dbPath = getCryptoDbPath();
-      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-      const raw = zlib.gunzipSync(res.rows[0].sqlite_gzip);
-      const tmpPath = `${dbPath}.hydrate-${process.pid}-${Date.now()}.tmp`;
-      fs.writeFileSync(tmpPath, raw);
-      resetCachedCryptoDbConnection();
-      for (const suffix of ["-wal", "-shm"]) {
-        if (fs.existsSync(dbPath + suffix)) {
-          try { fs.unlinkSync(dbPath + suffix); } catch { /* ignore */ }
-        }
-      }
-      fs.renameSync(tmpPath, dbPath);
-      lastHydratedUpdatedAt = remoteTs;
-      lastCloudError = null;
-      return { hydrated: true, provider: "postgres_neon_supabase" };
-    }
+    const query = getStateContext("crypto")?.client ?? pool;
+    const result = await query.query<{ revision: string; updated_at: Date; sqlite_gzip: Buffer }>(
+      "SELECT revision::text, updated_at, sqlite_gzip FROM crypto_sim_snapshots WHERE id='primary'");
+    const row = result.rows[0];
+    if (!row) { lastHydratedRevision = "0"; return { hydrated: false, provider: "postgres_empty_init" }; }
+    if (row.revision === lastHydratedRevision && fs.existsSync(getCryptoDbPath())) return { hydrated: false, provider: "postgres_up_to_date" };
+    installDatabaseSnapshot(getCryptoDbPath(), row.sqlite_gzip, resetCachedCryptoDbConnection);
+    lastHydratedRevision = row.revision;
+    lastHydratedUpdatedAt = new Date(row.updated_at).toISOString();
     lastCloudError = null;
-    return { hydrated: false, provider: "postgres_empty_init" };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    lastCloudError = msg;
-    console.error("[cloud-sync] hydrate error:", msg);
-    return { hydrated: false, provider: "postgres_error", error: msg };
+    return { hydrated: true, provider: "postgres_neon_supabase" };
+  } catch (error) {
+    lastCloudError = error instanceof Error ? error.message : "Hydratation échouée";
+    invalidateCryptoHydration();
+    return { hydrated: false, provider: "postgres_error", error: "Hydratation cloud échouée." };
   }
 }
 
-/**
- * Persists a compressed WAL-safe SQLite snapshot + deduplicated cycle & order rows into Neon Postgres
- * under a transaction advisory lock so concurrent serverless invocations serialize cleanly.
+/** CAS revision + whole-operation lock: a stale worker never overwrites newer data.
+ * No retention deletes: training queries stay bounded independently of the archive.
  */
-export async function persistCryptoDbToCloud(
-  db?: Database.Database,
-  expectedFenceToken?: number
-): Promise<{ synced: boolean; envKey?: string; error?: string }> {
-  const env = resolvePostgresEnv();
+export async function persistCryptoDbToCloud(db?: Database.Database, expectedFenceToken?: number): Promise<{ synced: boolean; envKey?: string; error?: string }> {
   const pool = getPgPool();
+  const env = resolvePostgresEnv();
   if (!pool || !env) return { synced: false, error: "POSTGRES_URL / DATABASE_URL non configurée" };
-
-  const client = await pool.connect();
+  const context = getStateContext("crypto");
+  const client = context?.client ?? await pool.connect();
+  let snapshot: Buffer | undefined;
   try {
     await ensurePgTables(pool);
+    if (lastHydratedRevision === null) throw new Error("Hydratation préalable obligatoire.");
     const activeDb = db ?? getCryptoDb();
-    pruneCryptoRetention(activeDb);
-    activeDb.pragma("wal_checkpoint(TRUNCATE)");
-    const dbPath = getCryptoDbPath();
-    if (!fs.existsSync(dbPath)) return { synced: false, envKey: env.envKey, error: "DB file missing" };
-
-    const gzipped = zlib.gzipSync(fs.readFileSync(dbPath));
+    snapshot = await compressedDatabase(activeDb);
     const proj = getPaperPortfolioProjection(activeDb);
-    const profitUsd = Number((proj.totalEquityUsd - proj.initialVirtualEquityUsd).toFixed(2));
-
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock($1)", [PG_SYNC_LOCK_KEY]);
-
-    if (typeof expectedFenceToken === "number" && Number.isFinite(expectedFenceToken)) {
-      const leaseRow = await client.query<{ fence_token: string | number }>(
-        "SELECT fence_token FROM crypto_cycle_lease WHERE id = 'primary' LIMIT 1"
-      );
-      const currentToken = Number(leaseRow.rows[0]?.fence_token ?? 0);
-      if (currentToken > expectedFenceToken) {
-        await client.query("ROLLBACK");
-        return { synced: false, envKey: env.envKey, error: `Fencing token obsolète (${expectedFenceToken} < ${currentToken})` };
-      }
+    if (!proj.invariantBalanced) throw new Error("Invariant comptable violé : sauvegarde refusée.");
+    if (!context?.client) {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1)", [8421901]);
     }
-
-    const snapRes = await client.query<{ updated_at: Date | string }>(
-      `INSERT INTO crypto_sim_snapshots (id, sqlite_gzip, equity_usd, profit_usd, open_positions, updated_at)
-       VALUES ('primary', $1, $2, $3, $4, NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         sqlite_gzip = EXCLUDED.sqlite_gzip, equity_usd = EXCLUDED.equity_usd,
-         profit_usd = EXCLUDED.profit_usd, open_positions = EXCLUDED.open_positions, updated_at = NOW()
-       RETURNING updated_at`,
-      [gzipped, proj.totalEquityUsd, profitUsd, proj.positions.length]
-    );
-    if (snapRes.rows[0]?.updated_at) lastHydratedUpdatedAt = new Date(snapRes.rows[0].updated_at).toISOString();
-
-    const lastCycle = activeDb.prepare("SELECT * FROM paper_ai_agent_cycles ORDER BY id DESC LIMIT 1").get() as Record<string, unknown> | undefined;
-    if (lastCycle) {
-      await client.query(
-        `INSERT INTO crypto_cloud_cycles
-         (local_cycle_id, run_at, brain_used, regime, orders_executed, equity_after_usd, profit_usd, profit_pct, mascot_line, market_thesis)
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
-         WHERE NOT EXISTS (SELECT 1 FROM crypto_cloud_cycles WHERE local_cycle_id = $1 AND run_at = $2)`,
-        [
-          lastCycle.id, lastCycle.run_at, lastCycle.brain_used, lastCycle.regime, lastCycle.orders_executed,
-          lastCycle.equity_after_usd, lastCycle.profit_usd, lastCycle.profit_pct, lastCycle.mascot_line ?? "", lastCycle.market_thesis ?? "",
-        ]
-      );
+    if (expectedFenceToken !== undefined) {
+      const lease = await client.query("SELECT fence_token FROM crypto_cycle_lease WHERE id='primary'");
+      if (Number(lease.rows[0]?.fence_token) !== expectedFenceToken) throw new Error("Jeton de cycle obsolète.");
     }
-
-    const recentOrders = activeDb.prepare("SELECT * FROM paper_orders ORDER BY id DESC LIMIT 5").all() as Array<Record<string, unknown>>;
-    for (const o of recentOrders) {
-      await client.query(
-        `INSERT INTO crypto_cloud_orders
-         (client_request_id, symbol, side, notional_usd, executed_price_usd, fee_usd, regime, rationale, executed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (client_request_id) DO NOTHING`,
-        [o.client_request_id, o.symbol, o.side, o.requested_notional_usd, o.executed_price_usd, o.fee_usd, o.regime_at_entry, o.rationale, o.created_at]
-      );
-    }
-
-    await client.query("COMMIT");
+    const saved = await client.query<{ revision: string; updated_at: Date }>(
+      `INSERT INTO crypto_sim_snapshots (id,sqlite_gzip,equity_usd,profit_usd,open_positions,revision,updated_at)
+       VALUES ('primary',$1,$2,$3,$4,1,clock_timestamp()) ON CONFLICT(id) DO UPDATE SET
+       sqlite_gzip=EXCLUDED.sqlite_gzip,equity_usd=EXCLUDED.equity_usd,profit_usd=EXCLUDED.profit_usd,
+       open_positions=EXCLUDED.open_positions,revision=crypto_sim_snapshots.revision+1,updated_at=clock_timestamp()
+       WHERE crypto_sim_snapshots.revision=$5 RETURNING revision::text,updated_at`,
+      [snapshot,proj.totalEquityUsd,proj.totalEquityUsd-proj.initialVirtualEquityUsd,proj.positions.length,lastHydratedRevision]);
+    if (!saved.rows.length) throw new Error("Conflit de révision cloud : écrasement refusé.");
+    // Complete mirrors, including bursts with more than five orders; no truncation.
+    const orders = activeDb.prepare("SELECT * FROM paper_orders ORDER BY id").all() as Array<Record<string, unknown>>;
+    await client.query(
+      `INSERT INTO crypto_cloud_orders (client_request_id,symbol,side,notional_usd,executed_price_usd,fee_usd,regime,rationale,executed_at)
+       SELECT client_request_id,symbol,side,requested_notional_usd,executed_price_usd,fee_usd,regime_at_entry,rationale,created_at
+       FROM jsonb_to_recordset($1::jsonb) AS r(client_request_id text,symbol text,side text,requested_notional_usd float8,
+       executed_price_usd float8,fee_usd float8,regime_at_entry text,rationale text,created_at timestamptz)
+       ON CONFLICT(client_request_id) DO NOTHING`, [JSON.stringify(orders)]);
+    const cycles = activeDb.prepare("SELECT * FROM paper_ai_agent_cycles ORDER BY id").all();
+    await client.query(
+      `INSERT INTO crypto_cloud_cycles (local_cycle_id,run_at,brain_used,regime,orders_executed,equity_after_usd,profit_usd,profit_pct,mascot_line,market_thesis)
+       SELECT r.id,r.run_at,r.brain_used,r.regime,r.orders_executed,r.equity_after_usd,r.profit_usd,r.profit_pct,r.mascot_line,r.market_thesis
+       FROM jsonb_to_recordset($1::jsonb) AS r(id bigint,run_at timestamptz,brain_used text,regime text,orders_executed int,
+       equity_after_usd float8,profit_usd float8,profit_pct float8,mascot_line text,market_thesis text)
+       WHERE NOT EXISTS (SELECT 1 FROM crypto_cloud_cycles c WHERE c.local_cycle_id=r.id AND c.run_at=r.run_at)`, [JSON.stringify(cycles)]);
+    if (!context?.client) await client.query("COMMIT");
+    lastHydratedRevision = saved.rows[0].revision;
+    lastHydratedUpdatedAt = new Date(saved.rows[0].updated_at).toISOString();
     lastCloudError = null;
     return { synced: true, envKey: env.envKey };
-  } catch (err) {
-    try { await client.query("ROLLBACK"); } catch { /* ignore */ }
-    const msg = err instanceof Error ? err.message : String(err);
-    lastCloudError = msg;
-    console.error("[cloud-sync] persist error:", msg);
-    return { synced: false, envKey: env.envKey, error: msg };
+  } catch (error) {
+    if (!context?.client) await client.query("ROLLBACK").catch(() => undefined);
+    if (snapshot) fs.writeFileSync(`${getCryptoDbPath()}.recovery-${Date.now()}.gz`, snapshot);
+    invalidateCryptoHydration();
+    lastCloudError = error instanceof Error ? error.message : "Persistance échouée";
+    if (context?.client) throw new Error("Persistance cloud échouée ; copie locale de récupération conservée.");
+    return { synced: false, envKey: env.envKey, error: "Persistance cloud échouée ; copie de récupération conservée." };
   } finally {
-    client.release();
+    if (!context?.client) client.release();
   }
 }

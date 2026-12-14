@@ -9,6 +9,7 @@ import { eurToMicro } from "../money";
 let cachedDb: Database.Database | null = null;
 
 export function getDefaultDbPath(): string {
+  if (process.env.PEA_DB_PATH?.trim()) return path.resolve(process.env.PEA_DB_PATH);
   if (process.env.VERCEL === "1" || process.env.AWS_LAMBDA_FUNCTION_NAME) {
     return path.join(os.tmpdir(), "invest.db");
   }
@@ -27,6 +28,10 @@ export function openDatabase(dbPath: string = getDefaultDbPath()): Database.Data
   db.exec(SCHEMA_SQL);
   initializeAccountsAndDefaults(db);
   return db;
+}
+
+export function resetCachedDbConnection(): void {
+  cachedDb?.close(); cachedDb = null;
 }
 
 export function getDb(): Database.Database {

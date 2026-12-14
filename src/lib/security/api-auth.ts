@@ -1,3 +1,4 @@
+import { accessSecret, hasSession, isCloudProduction } from "./session";
 import crypto from "crypto";
 
 /**
@@ -61,7 +62,8 @@ export function verifyCronRequest(req: Request): {
     return { ok: true, forceAllowed: true };
   }
 
-  const isCloudProd = process.env.VERCEL === "1" || process.env.NODE_ENV === "production";
+  const isCloudProd = isCloudProduction();
+  if (isCloudProd) return { ok: false, status: 503, error: "CRON_SECRET requis en production.", forceAllowed: false };
   return {
     ok: true,
     forceAllowed: !isCloudProd,
@@ -78,7 +80,7 @@ export function verifyCronRequest(req: Request): {
  * 2) Enforces same-origin CSRF checks on browser requests (`Sec-Fetch-Site` and `Origin` vs `Host`).
  */
 export function verifyMutationRequest(req: Request): { ok: boolean; status?: number; error?: string } {
-  const appSecret = process.env.APP_API_SECRET?.trim();
+  const appSecret = accessSecret();
   const cronSecret = process.env.CRON_SECRET?.trim();
 
   const authHeader = req.headers.get("authorization") ?? "";
@@ -89,10 +91,12 @@ export function verifyMutationRequest(req: Request): { ok: boolean; status?: num
   if (appSecret) {
     const matchesApp = suppliedSecret ? timingSafeEqualStr(suppliedSecret, appSecret) : false;
     const matchesCron = Boolean(cronSecret && suppliedSecret && timingSafeEqualStr(suppliedSecret, cronSecret));
-    if (!matchesApp && !matchesCron) {
+    if (!matchesApp && !matchesCron && !hasSession(req, appSecret)) {
       return { ok: false, status: 401, error: "Unauthorized: APP_API_SECRET requis." };
     }
-    return { ok: true };
+    if (matchesApp || matchesCron) return { ok: true };
+  } else if (isCloudProduction()) {
+    return { ok: false, status: 503, error: "APP_API_SECRET requis en production (ou CRON_SECRET)." };
   }
 
   // CSRF / cross-site browser protection (zero friction for legitimate same-origin UI)
@@ -115,4 +119,16 @@ export function verifyMutationRequest(req: Request): { ok: boolean; status?: num
   }
 
   return { ok: true };
+}
+
+/** Read APIs contain balances and private history; protect them too. */
+export function verifyReadRequest(req: Request): { ok: boolean; status?: number; error?: string } {
+  const secret = accessSecret();
+  if (!secret) return isCloudProduction()
+    ? { ok: false, status: 503, error: "Configurer APP_API_SECRET pour ouvrir cette application privée." }
+    : { ok: true };
+  const bearer = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? req.headers.get("x-api-secret") ?? "";
+  const cron = process.env.CRON_SECRET?.trim();
+  if (timingSafeEqualStr(bearer, secret) || (cron && timingSafeEqualStr(bearer, cron)) || hasSession(req, secret)) return { ok: true };
+  return { ok: false, status: 401, error: "Connexion requise." };
 }

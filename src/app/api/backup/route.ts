@@ -1,10 +1,11 @@
+import { withPeaRoute } from "@/lib/db/pea-state";
 import { NextResponse } from "next/server";
 import os from "os";
 import path from "path";
 import { backupDatabase, getDb } from "@/lib/db/client";
 import { verifyMutationRequest } from "@/lib/security/api-auth";
 
-export async function POST(req: Request) {
+async function POSTHandler(req: Request) {
   try {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
@@ -25,3 +26,5 @@ export async function POST(req: Request) {
     );
   }
 }
+
+export const POST = withPeaRoute(POSTHandler, true);

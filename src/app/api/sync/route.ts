@@ -1,3 +1,4 @@
+import { withPeaRoute } from "@/lib/db/pea-state";
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db/client";
 import { getPriceSeries, syncAllMarketData } from "@/lib/data/market";
@@ -11,7 +12,7 @@ import {
 } from "@/lib/strategy/calibration";
 import { verifyMutationRequest } from "@/lib/security/api-auth";
 
-export async function POST(req: Request) {
+async function POSTHandler(req: Request) {
   try {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
@@ -86,3 +87,5 @@ export async function POST(req: Request) {
     );
   }
 }
+
+export const POST = withPeaRoute(POSTHandler, true);

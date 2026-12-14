@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BrainMode, CycleProgressState } from "./cockpit-utils";
 import { consumeSseStream } from "./sse-reader";
+import { autonomousCountdownSec, nextAutonomousRunAt, patchAutonomousControl } from "./autonomous-schedule";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
@@ -30,21 +31,6 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
   onRefreshRef.current = onRefreshGlobal;
   const runCycleRef = useRef<(fresh?: boolean, enable?: boolean) => Promise<void>>(async () => {});
 
-  const syncControlStateToServer = useCallback(
-    async (patch: { enabled?: boolean; brain?: BrainMode; cadenceMin?: number }) => {
-      try {
-        await fetch("/api/crypto/autonomous", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
-        });
-      } catch {
-        // ignore transient network glitches
-      }
-    },
-    []
-  );
-
   const fetchLive = useCallback(async (refresh = true) => {
     try {
       const [res, autoRes] = await Promise.all([
@@ -66,7 +52,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
           if (ad.controlState.lastRunAt) setLastRunAtIso(ad.controlState.lastRunAt);
         }
         if (Array.isArray(ad.lastSignals) && ad.lastSignals.length > 0) {
-          setSignals((prev) => (prev.length > 0 ? prev : ad.lastSignals));
+          setSignals(ad.lastSignals);
         }
         if (ad.cloudSync) setCloudConfigured(Boolean(ad.cloudSync.configured));
       }
@@ -75,9 +61,22 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
     }
   }, []);
 
+  const syncControlStateToServer = useCallback(
+    async (patch: { enabled?: boolean; brain?: BrainMode; cadenceMin?: number }) => {
+      try {
+        await patchAutonomousControl(patch);
+      } catch (error) {
+        await fetchLive(false); // Restore the server's state after an optimistic UI update failed.
+        setMsg(`Erreur : ${error instanceof Error ? error.message : "Échec sauvegarde du contrôle autonome"}`);
+      }
+    },
+    [fetchLive]
+  );
+
   const runAutonomousCycle = useCallback(
     async (startFresh100 = false, enableAutonomous?: boolean) => {
       if (busyRef.current) return;
+      busyRef.current = "cycle";
       setBusy("cycle");
       const ts = () => new Date().toLocaleTimeString("fr-FR", { hour12: false });
       setProgress({
@@ -133,6 +132,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
           logs: [...p.logs.slice(-14), `[${ts()}] ✗ ${errTxt}`],
         }));
       } finally {
+        busyRef.current = null;
         setBusy(null);
         setProgress((p) => ({ ...p, active: false }));
       }
@@ -152,28 +152,14 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
       setCountdownSec(null);
       return;
     }
-    const nextGridTargetMs = (nowMs: number): number => {
-      if (aiCadenceMin === 15) {
-        const d = new Date(nowMs);
-        const curMin = d.getMinutes();
-        const nextSlot = [1, 16, 31, 46].find((m) => m > curMin);
-        const t = new Date(nowMs);
-        t.setSeconds(0, 0);
-        if (nextSlot !== undefined) t.setMinutes(nextSlot);
-        else t.setHours(t.getHours() + 1, 1, 0, 0);
-        return t.getTime();
-      }
-      const baseMs = lastRunAtIso ? new Date(lastRunAtIso).getTime() : nowMs;
-      return (Number.isFinite(baseMs) ? baseMs : nowMs) + aiCadenceMin * 60_000;
-    };
+    let deadlineMs = nextAutonomousRunAt({ cadenceMin: aiCadenceMin, lastRunAtIso, fallbackAnchorMs: Date.now() });
     const tick = () => {
       const nowMs = Date.now();
-      const targetMs = nextGridTargetMs(nowMs);
-      const remSec = Math.ceil((targetMs - nowMs) / 1000);
-      setCountdownSec(Math.max(0, remSec));
-      // When Cloud H24 is active, let cron-job.org execute on :01/:16/:31/:46 without competing off-grid browser runs
+      const remSec = autonomousCountdownSec(deadlineMs, nowMs);
+      setCountdownSec(remSec);
+      // Cloud scheduling belongs to the external cron; the browser schedules local runs only.
       if (!cloudConfigured && remSec <= 0 && !busyRef.current && autoPilotOnRef.current) {
-        setLastRunAtIso(new Date().toISOString());
+        deadlineMs = nextAutonomousRunAt({ cadenceMin: aiCadenceMin, lastRunAtIso: null, fallbackAnchorMs: nowMs });
         runCycleRef.current(false);
       }
     };

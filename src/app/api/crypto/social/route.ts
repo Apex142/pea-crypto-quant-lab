@@ -1,3 +1,4 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextRequest, NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
@@ -16,7 +17,7 @@ let lastForcedRefreshMs = 0;
  * GET /api/crypto/social?refresh=1
  * Serves live 100% free zero-account Social Mood + accumulated Crypto News (14 feeds) + Macro snapshots.
  */
-export async function GET(req: NextRequest) {
+async function GETHandler(req: NextRequest) {
   try {
     await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
@@ -30,10 +31,7 @@ export async function GET(req: NextRequest) {
     let snapshot = cached;
     if (canForce || cacheInvalidOrStale) {
       if (wantRefresh) lastForcedRefreshMs = Date.now();
-      const newsCapped = Promise.race([
-        syncCryptoNewsFeeds(db),
-        new Promise((resolve) => setTimeout(resolve, 4_000)),
-      ]);
+      const newsCapped = syncCryptoNewsFeeds(db);
       const [soc] = await Promise.allSettled([syncSocialMoodAndCrowdPositioning(db), newsCapped]);
       if (soc.status === "fulfilled") snapshot = soc.value;
     }
@@ -65,3 +63,5 @@ export async function GET(req: NextRequest) {
     );
   }
 }
+
+export const GET = withCryptoRoute(GETHandler, true);

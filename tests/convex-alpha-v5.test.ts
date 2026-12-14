@@ -118,6 +118,8 @@ describe("Convex Alpha v5 — Ranker, Pyramiding, Sector Diversification, Meta-T
       predictedProb: 0.3,
       guardReason: "Anti-Squeeze",
     });
+    db.prepare("UPDATE paper_ledger_entries SET created_at = ? WHERE entry_type = 'PAPER_RESET'")
+      .run(new Date(Date.now() - 3 * 3600_000).toISOString());
     db.prepare("UPDATE paper_ml_experiences SET created_at = ? WHERE symbol = 'LINK'").run(twoHoursAgo);
 
     const n = evaluateMaturedMlExperiences(db, 60);

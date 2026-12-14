@@ -1,3 +1,4 @@
+import { withPeaState } from "@/lib/db/pea-state";
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db/client";
 import { getLatestPrice, getPriceSeries } from "@/lib/data/market";
@@ -29,6 +30,8 @@ export async function POST(req: Request) {
       };
 
       try {
+        let pendingResult: unknown;
+        await withPeaState(async () => {
         const db = getDb();
         const cfgRows = db.prepare("SELECT key, value FROM protocol_config").all() as Array<{
           key: string;
@@ -119,7 +122,9 @@ export async function POST(req: Request) {
           (progress) => send("progress", progress)
         );
 
-        send("result", result);
+        pendingResult = ( result);
+        }, true);
+        send("result", pendingResult);
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur Comité IA Codex" });
       } finally {

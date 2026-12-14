@@ -36,7 +36,7 @@ function scoreGeminiModel(name: string): number {
  * Dynamically discovers active Google AI Studio Gemini models supporting `generateContent`.
  * Caches results for 6 hours and invalidates immediately if a model returns HTTP 404/retired.
  */
-export async function resolveActiveGeminiModels(apiKey: string, forceRefresh = false): Promise<string[]> {
+export async function resolveActiveGeminiModels(apiKey: string, forceRefresh = false, timeoutMs = 7_000): Promise<string[]> {
   const configured = process.env.GEMINI_MODEL?.trim();
   const baseOrder = configured ? [configured] : [];
 
@@ -47,7 +47,7 @@ export async function resolveActiveGeminiModels(apiKey: string, forceRefresh = f
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
-      { signal: AbortSignal.timeout(7_000) }
+      { signal: AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))) }
     );
     if (res.ok) {
       const json = (await res.json()) as {
@@ -84,6 +84,7 @@ export async function generateWithActiveGemini(params: {
   apiKey: string;
   prompt: string;
   jsonMode?: boolean;
+  responseJsonSchema?: Record<string, unknown>;
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
@@ -92,7 +93,7 @@ export async function generateWithActiveGemini(params: {
   const startedAt = Date.now();
   const totalBudget = params.totalBudgetMs ?? (process.env.VERCEL === "1" ? 14_500 : 28_000);
   const perModelTimeout = params.timeoutMs ?? (process.env.VERCEL === "1" ? 8_500 : 14_000);
-  const models = await resolveActiveGeminiModels(params.apiKey);
+  const models = await resolveActiveGeminiModels(params.apiKey, false, Math.min(7_000, totalBudget));
   const errors: string[] = [];
 
   for (const model of models.slice(0, process.env.VERCEL === "1" ? 3 : 5)) {
@@ -107,20 +108,26 @@ export async function generateWithActiveGemini(params: {
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: params.prompt }] }],
             generationConfig: {
-              ...(params.jsonMode ? { responseMimeType: "application/json" } : {}),
+              ...(params.jsonMode || params.responseJsonSchema ? { responseMimeType: "application/json" } : {}),
+              ...(params.responseJsonSchema ? { responseJsonSchema: params.responseJsonSchema } : {}),
               temperature: params.temperature ?? 0.2,
               ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
             },
           }),
-          signal: AbortSignal.timeout(Math.min(perModelTimeout, remainingMs)),
+          signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(perModelTimeout, remainingMs)))),
         }
       );
 
       if (res.ok) {
         const json = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
         };
-        const text = (json.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim();
+        const candidate = json.candidates?.[0];
+        if (candidate?.finishReason && candidate.finishReason !== "STOP") {
+          errors.push(`${model}: réponse interrompue (${candidate.finishReason})`);
+          continue;
+        }
+        const text = (candidate?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("").trim();
         if (text) return { text, modelUsed: model };
         errors.push(`${model}: réponse vide`);
         continue;

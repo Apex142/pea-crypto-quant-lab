@@ -20,6 +20,8 @@ export class CodexBrainStrategy implements ITradingBrainStrategy {
 
   async deliberate(ctx: BrainExecutionContext): Promise<{ output: AutonomousDecisionOutput; brainUsed: string } | null> {
     if (!this.isAvailable()) return null;
+    const remainingMs = ctx.deadlineAtMs === undefined ? 75_000 : ctx.deadlineAtMs - Date.now();
+    if (remainingMs < 2_000) return null;
 
     const model = ctx.codexModel ?? process.env.CODEX_MODEL?.trim() ?? "gpt-5.6-sol";
     ctx.emit("ai_think", `Délibération Codex local (${model}) sur maths + orderbook + actus...`, 72);
@@ -32,6 +34,8 @@ export class CodexBrainStrategy implements ITradingBrainStrategy {
       fs.writeFileSync(schemaPath, JSON.stringify(AUTONOMOUS_JSON_SCHEMA), "utf8");
       const inv = resolveCodexExecutable([
         "exec",
+        "-m",
+        model,
         "--skip-git-repo-check",
         "-s",
         "read-only",
@@ -55,8 +59,8 @@ export class CodexBrainStrategy implements ITradingBrainStrategy {
         });
         const timer = setTimeout(() => {
           child.kill("SIGKILL");
-          reject(new Error("Codex timeout (75s)"));
-        }, 75_000);
+          reject(new Error("Délai Codex dépassé"));
+        }, Math.min(75_000, remainingMs));
         const tick = setInterval(() => {
           const sec = Math.round((Date.now() - start) / 1000);
           ctx.emit("ai_think", `Codex local analyse les 10 cryptos & 20 actus... (${sec}s)`, Math.min(88, 72 + Math.round(sec * 0.4)));

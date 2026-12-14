@@ -1,3 +1,4 @@
+import { withPeaRoute } from "@/lib/db/pea-state";
 import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
@@ -37,7 +38,7 @@ interface CachedHeavyAnalytics {
 
 let cachedAnalytics: CachedHeavyAnalytics | null = null;
 
-export async function GET() {
+async function GETHandler() {
   try {
     const db = getDb();
     const configRows = db.prepare("SELECT key, value FROM protocol_config").all() as Array<{
@@ -307,3 +308,5 @@ export async function GET() {
     );
   }
 }
+
+export const GET = withPeaRoute(GETHandler, false);

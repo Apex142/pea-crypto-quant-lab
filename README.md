@@ -10,12 +10,13 @@ Application **Next.js 15 + TypeScript + SQLite / Postgres (Neon & Supabase)** co
 ## Fonctionnalités clés
 
 ### Mode Trading Crypto (SIMULATION)
-- **Temps réel à la seconde (0 quota REST)** : flux WebSocket public Binance (`wss://data-stream.binance.vision`), courbe du capital vert/rouge en direct, bandeau boursier 1s, alertes visuelles & sonores.
+- **Temps réel** : flux WebSocket public Binance (`wss://data-stream.binance.vision`), courbe du capital vert/rouge en direct, bandeau boursier et alertes. Le repli REST consomme le quota Binance lorsque le WebSocket est indisponible.
 - **Univers large & multi-secteurs** : 32 cryptos suivies par défaut (*Majors, L1, DeFi, IA/DePIN, Memes*) + recherche universelle sur **14 000+ cryptos** (CoinGecko + Binance Spot).
 - **Moteur Long + Short 1× collatéralisé** : comptabilité partie double exacte (`BigInt` atomique $10^{-8}$), frais + slippage dynamique, Chandelier Trailing Stop `4h` et Profit-Locking automatique (breakeven + verrouillage de gains).
 - **Scanner Multi-Timeframe `15m / 1h / 4h`** : RSI `15m`, VWAP `15m`, RVOL `1h`, EMA 50 `4h`, Donchian Breakout/Breakdown `4h`, Order Book Imbalance (carnet d'ordres Binance Top 20) et Funding Rate / Open Interest Futures.
-- **Cerveau IA Autonome (Codex CLI / Gemini 2.5 Flash / Repli Quant)** :
-  - Pré-déclencheur algorithmique temps réel (impulsion ±1,5 % en <90s, proximité de stop, profit-lock) + boucle planifiée 5 min (ou Cron Vercel 24h/24).
+- **Cerveau IA Autonome (Codex CLI / Gemini configuré ou découvert / Repli Quant)** :
+  - Pré-déclencheur algorithmique temps réel (impulsion ±1,5 % en <90s, proximité de stop, profit-lock) et cadence locale configurable. En cloud, la fréquence dépend du déclencheur externe réellement installé.
+  - Réponses Gemini validées sans inventer de champs manquants : une réponse incomplète ou interrompue déclenche le repli suivant. Une abstention explicite et complète reste valide.
   - Pour chaque décision (`BUY`, `SHORT`, `HOLD`, `SELL`, `COVER`) : **Hypothèse → Si confirmé → Invalidation** + **Mascotte parlante « Nova »** avec chat interactif.
 - **Machine Learning Auto-Apprenant (Ridge L2)** : archive chaque décision (`BUY`, `SHORT`, `HOLD`, `SKIP`), détecte automatiquement les bêtises (`BAD_BUY`, `BAD_SHORT`, `PREMATURE_SELL`, `MISSED_PUMP`), ajuste ses poids et ré-injecte les leçons à l'IA.
 - **Mode Expert (7 onglets)** : *Alpha-Max Multi-Cryptos* (backtest 100 → 8 000 + Block-Bootstrap + stress coûts 1×/2×/3×), *Labo Maths & Sciences* (Hurst R/S, Entropie Shannon, Kalman, GARCH(1,1), Student-$t$, sauts Merton, VaR/CVaR, Quarter-Kelly, Monte Carlo seedé) et *Arène Mono-Crypto*.
@@ -38,14 +39,15 @@ Ouvre [http://localhost:3000](http://localhost:3000).
 ### Tests & Vérification
 
 ```bash
-npm test          # 31 tests unitaires (isolation, causalité, partie double Long/Short, ML, PEA)
+npm test          # Suite complète : isolation, causalité, comptabilité, ML, PEA et non-régression
 npm run typecheck # Vérification TypeScript stricte
+npm run check:lines # Contrôle des modules limités à 200 lignes
 npm run build     # Build de production Next.js
 ```
 
 ---
 
-## Déploiement H24 gratuit sur Vercel + Neon / Supabase
+## Déploiement sur Vercel + Neon / Supabase
 
 1. **Importer ce dépôt GitHub dans Vercel** (`New Project` → importer le repo).
 2. **Connecter une base Postgres gratuite (Neon ou Supabase)** :
@@ -54,9 +56,14 @@ npm run build     # Build de production Next.js
    - Les tables `crypto_sim_snapshots`, `crypto_cloud_cycles` et `crypto_cloud_orders` sont créées automatiquement au premier appel.
 3. **Ajouter les variables d'environnement** (voir `.env.example`) :
    - `DATABASE_URL` (ou `POSTGRES_URL`) : URL `postgresql://...` Neon ou Supabase.
-   - `GEMINI_API_KEY` : clé gratuite Google AI Studio pour le cerveau IA cloud 24h/24 (optionnel ; repli quantitatif déterministe si absente).
+   - `GEMINI_API_KEY` : clé Google AI Studio pour le cerveau IA cloud (optionnel ; repli quantitatif si absente). Les quotas et coûts dépendent du compte et du modèle.
    - `CRON_SECRET` : secret aléatoire pour sécuriser `/api/crypto/cron`.
-4. **Exécution autonome 24h/24** : `vercel.json` déclenche automatiquement `/api/crypto/cron` toutes les 15 minutes (hydratation depuis Neon/Supabase → cycle IA + Quant → sauvegarde cloud).
+4. **Configurer le déclencheur externe** : `vercel.json` fournit un déclenchement quotidien à **08:00 UTC**, et non toutes les 15 minutes. Le workflow `.github/workflows/autonomous-cron.yml` appelle `/api/crypto/cron` aux minutes **07, 22, 37 et 52** de chaque heure. Configurer `VERCEL_APP_URL` et `CRON_SECRET` dans les secrets GitHub et activer le workflow pour cette cadence. Les exécutions planifiées peuvent être retardées par le fournisseur.
+5. **Cadence et protection** : la cadence choisie dans l'interface est un intervalle demandé, elle ne crée pas de déclencheur cloud. Les alertes WebSocket dépendent d'un navigateur ouvert. Le navigateur n'exécute pas la boucle planifiée locale lorsque Postgres cloud est configuré.
+
+## Validation des changements
+
+Le build et les tests vérifient les invariants logiciels ; ils ne constituent pas une preuve de rentabilité. Comparer les versions sur les mêmes données chronologiques, frais et contraintes, puis observer une version candidate en simulation avant de la promouvoir. Le rendement sur 24 heures d'une crypto ne représente pas le rendement capturable depuis l'heure du signal, et les opportunités manquées doivent être rejouées avec leurs stops et leurs coûts.
 
 ---
 

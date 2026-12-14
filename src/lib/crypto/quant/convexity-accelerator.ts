@@ -24,7 +24,7 @@ export function runConvexityAccelerator(params: {
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
 
-  if (mlModel.drift?.status === "DRIFT_ALERT" || regime === "DEFENSIVE_CASH") {
+  if ((mlModel.promotionStatus === "ACTIVE" && mlModel.drift?.status === "DRIFT_ALERT") || regime === "DEFENSIVE_CASH") {
     return { actionsExecuted, ordersExecuted };
   }
 
@@ -100,7 +100,7 @@ export function runConvexityAccelerator(params: {
 
   // 2) Opportunity-Cost Dead-Money Rotation (only when all 3 slots are full & an A+ leader is waiting)
   const projAfter = getPaperPortfolioProjection(db);
-  if (projAfter.positions.length >= 3) {
+  if (mlModel.promotionStatus === "ACTIVE" && projAfter.positions.length >= 3) {
     const heldSyms = new Set(projAfter.positions.map((p) => p.symbol.toUpperCase()));
     const aPlusLeader = rankedSignals.find((s) => {
       if (heldSyms.has(s.symbol.toUpperCase())) return false;

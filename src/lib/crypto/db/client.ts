@@ -93,22 +93,7 @@ function ensureCryptoColumnUpgrades(db: Database.Database): void {
         | undefined
     )?.sql ?? "";
   if (ordSql && !ordSql.includes("SHORT")) {
-    if (process.env.ALLOW_CRYPTO_DESTRUCTIVE_MIGRATION === "1") {
-      db.exec(`
-        PRAGMA foreign_keys = OFF;
-        DROP TABLE IF EXISTS paper_postings;
-        DROP TABLE IF EXISTS paper_ledger_entries;
-        DROP TABLE IF EXISTS paper_orders;
-        DROP TABLE IF EXISTS paper_positions;
-        DROP TABLE IF EXISTS paper_ml_experiences;
-        PRAGMA foreign_keys = ON;
-      `);
-      db.exec(CRYPTO_SCHEMA_SQL);
-    } else {
-      console.warn(
-        "[crypto-db] Legacy paper_orders schema detected (missing SHORT/COVER). Set ALLOW_CRYPTO_DESTRUCTIVE_MIGRATION=1 to reset paper tables."
-      );
-    }
+    throw new Error("Ancien schéma crypto détecté : migration conservant les données requise. Aucune table supprimée.");
   }
 }
 

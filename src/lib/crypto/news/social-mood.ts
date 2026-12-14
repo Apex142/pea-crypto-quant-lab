@@ -19,6 +19,7 @@ export interface SocialReactionItem {
   engagement?: number;
   sentiment?: "BULL" | "BEAR" | "HYPE" | "NEUTRAL";
   polarity?: number;
+  publishedAt?: string;
   seenAt?: string;
 }
 
@@ -42,37 +43,38 @@ function classifyReaction(text: string): { sentiment: "BULL" | "BEAR" | "HYPE" |
 
 /**
  * 100% Free, Zero-Account Social Mood, News-Reactions & Crowd Positioning Aggregator (<= 200 lines):
- * Aggregates 10 free live sources (HN news comments, Mastodon BTC/ETH/SOL/Crypto, Reddit, Lemmy,
- * CoinGecko Trending, Binance Futures L/S + Taker, Mempool) and accumulates up to 60 reactions over time.
+ * Aggregates 11 free live sources and sorts newest live reactions first (strictly <= 48h fresh).
  */
 export async function syncSocialMoodAndCrowdPositioning(db: Database.Database): Promise<SocialMoodSnapshot> {
   const { posts, trendingCoins, positioning, sourcesOk, sourcesFailed } = await fetchAllFreeSocialSources();
   const fetchedAt = new Date().toISOString();
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - 48 * 3_600_000;
   const prevSnap = loadCachedSocialMoodSnapshot(db);
 
   const seenHeadlines = new Set<string>();
-  const topSocialHeadlines: SocialReactionItem[] = [];
+  const merged: SocialReactionItem[] = [];
   const pushUnique = (item: SocialReactionItem) => {
     const clean = item.text.slice(0, 180).trim();
     const k = clean.toLowerCase().replace(/[^a-z0-9]+/g, " ").slice(0, 56);
-    if (!k || seenHeadlines.has(k) || topSocialHeadlines.length >= 60) return;
+    if (!k || seenHeadlines.has(k)) return;
+    const pubTs = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
+    if (!Number.isFinite(pubTs) || pubTs < cutoffMs || pubTs > nowMs + 300_000) return;
     seenHeadlines.add(k);
     const cls = item.sentiment ? { sentiment: item.sentiment, polarity: item.polarity ?? 0 } : classifyReaction(clean);
-    topSocialHeadlines.push({ ...item, text: clean, sentiment: cls.sentiment, polarity: cls.polarity, seenAt: item.seenAt ?? fetchedAt });
+    merged.push({ ...item, text: clean, sentiment: cls.sentiment, polarity: cls.polarity, seenAt: item.seenAt ?? fetchedAt });
   };
 
-  // Interleave fresh reactions across all platforms (up to 12 per source), prioritizing real news reactions first
-  const bySrc = new Map<string, number>();
   for (const p of posts) {
-    const cnt = bySrc.get(p.source) ?? 0;
-    if (cnt >= 12) continue;
-    bySrc.set(p.source, cnt + 1);
     pushUnique({
       source: p.source, kind: p.kind, text: p.text, contextTitle: p.contextTitle,
-      url: p.url, author: p.author, engagement: p.engagement, seenAt: fetchedAt,
+      url: p.url, author: p.author, engagement: p.engagement, publishedAt: p.publishedAt, seenAt: fetchedAt,
     });
   }
   for (const old of prevSnap?.topSocialHeadlines ?? []) pushUnique(old);
+
+  merged.sort((a, b) => Date.parse(b.publishedAt ?? "") - Date.parse(a.publishedAt ?? ""));
+  const topSocialHeadlines = merged.slice(0, 60);
 
   const reactionBreakdown = { bull: 0, bear: 0, hype: 0, neutral: 0 };
   for (const r of topSocialHeadlines) {

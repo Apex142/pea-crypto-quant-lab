@@ -9,6 +9,7 @@ import { recordShadowBlockedExperience } from "../quant/ml/counterfactual-tracke
 import { NewsShockAssessment } from "../news/shock-detector";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { AutonomousDecisionOutput, OrderBookMicro } from "./brains/types";
+import { operationalPrediction, operationalSizing } from "./operational-ml";
 
 export { applyMechanicalProfitLocks } from "./profit-locks";
 
@@ -37,7 +38,7 @@ export function executeValidatedDecisions(params: {
   const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
   const shortArm = mlModel.bandit?.arms.find((a) => a.arm === "BREAKDOWN_SHORT");
   const shortBanditBleeding = Boolean(
-    shortArm && shortArm.pulls >= 6 && shortArm.discountedWinRatePct < 30 && shortArm.avgNetReturnPct <= -0.7
+    mlModel.promotionStatus === "ACTIVE" && shortArm && shortArm.pulls >= 6 && shortArm.discountedWinRatePct < 30 && shortArm.avgNetReturnPct <= -0.7
   );
 
   for (const dec of aiOut.decisions) {
@@ -73,6 +74,7 @@ export function executeValidatedDecisions(params: {
     if (liveProj.positions.length >= 5 || liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
 
     const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
+    if (!Number.isFinite(dec.allocation_pct) || dec.allocation_pct <= 0) { actionsExecuted.push(`[Taille] ${dec.action} ${sym} refusé : allocation nulle ou invalide.`); continue; }
 
     // F1 — Black-Swan News / Flash-Crash Shield (never chases into a sudden structural shock)
     if (blackSwanShock && blackSwanShock.severity !== "NONE") {
@@ -120,8 +122,7 @@ export function executeValidatedDecisions(params: {
       logBlock(side, feat, `[Bouclier Chop] ${dec.action} ${sym} bloqué (CHOP=${sig.choppiness14}, ER=${sig.efficiencyRatio14}) — frais épargnés.`);
       continue;
     }
-    const expRet = mlModel.predictExpectedReturn(feat, side);
-    const probs = mlModel.predictProbs(feat);
+    const { expRet, probs } = operationalPrediction(mlModel, feat, side);
 
     // Codex Priority #2: Real Execution Cost & Spread Guard
     const costGuard = assessPreTradeExecutionCost({
@@ -134,7 +135,7 @@ export function executeValidatedDecisions(params: {
     // Codex Priority #3: Portfolio Covariance/Vol Budget & Continuous Drawdown Throttle g(D)*m_t
     const portBudget = computePortfolioRiskBudget({
       portfolio: liveProj, sigBySym, candidateAtr4hPct: sig.atr4hPct,
-      candidateWeightFrac: Math.min(0.20, Math.max(0.12, dec.allocation_pct / 100)), candidateSide: side,
+      candidateWeightFrac: Math.min(0.20, Math.max(0, dec.allocation_pct / 100)), candidateSide: side,
     });
     if (portBudget.circuitBreakerActive) { logBlock(side, feat, portBudget.reason); continue; }
 
@@ -144,7 +145,7 @@ export function executeValidatedDecisions(params: {
       if (mlModel.promotionStatus === "ACTIVE" && (probs.edgeShort <= -0.18 || expRet.expectedNetReturnPct <= -0.35)) { logBlock("SHORT", feat, `[Garde ML Actif] SHORT ${sym} bloqué (E[r] net ${expRet.expectedNetReturnPct >= 0 ? "+" : ""}${expRet.expectedNetReturnPct}%).`); continue; }
     } else {
       const longArm = mlModel.bandit?.arms.find((a) => a.arm === "MOMENTUM_LONG");
-      const longBanditBleeding = Boolean(longArm && longArm.pulls >= 6 && longArm.discountedWinRatePct < 30 && longArm.avgNetReturnPct <= -0.5);
+      const longBanditBleeding = Boolean(mlModel.promotionStatus === "ACTIVE" && longArm && longArm.pulls >= 6 && longArm.discountedWinRatePct < 30 && longArm.avgNetReturnPct <= -0.5);
       if (longBanditBleeding && !(sig.breakout4h && sig.explosiveScore >= 75) && !isCapitulation) { logBlock("LONG", feat, `[Garde Bandit UCB1] LONG faible ${sym} bloqué (MOMENTUM_LONG ${longArm?.discountedWinRatePct}% WR).`); continue; }
       if (mlModel.promotionStatus === "ACTIVE" && expRet.expectedNetReturnPct <= -0.45 && !isCapitulation) { logBlock("LONG", feat, `[Garde ML Actif] Achat ${sym} bloqué : E[r] net ${expRet.expectedNetReturnPct}%.`); continue; }
     }
@@ -164,12 +165,13 @@ export function executeValidatedDecisions(params: {
     const socialAgeMin = socialMood ? (Date.now() - Date.parse(socialMood.observedAt)) / 60_000 : 999;
     const socialFresh = Boolean(socialMood && Number.isFinite(socialAgeMin) && socialAgeMin >= -5 && socialAgeMin <= 90 && socialMood.summary.effectiveSampleSize >= 5);
     const crowdingScale = side === "LONG" && socialFresh && socialMood?.summary.crowdingEuphoriaFlag ? 0.75 : 1.0;
-    const sizing = mlModel.computeKellySizing({
+    const sizing = operationalSizing(mlModel, {
       features: feat, side, equityUsd: liveProj.totalEquityUsd, cashUsd: liveProj.cashUsd,
-      currentGrossExposureUsd: liveProj.positionsValueUsd,
-      requestedAllocPct: Math.min(maxAlloc, Math.max(12, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
+      currentGrossExposureUsd: liveProj.positions.reduce((sum, p) => sum + p.qty * p.lastPriceUsd, 0),
+      requestedAllocPct: Math.min(maxAlloc, Math.max(0, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
       stopDistanceFrac: stopDist,
     });
+    if (sizing.notionalUsd < 10) actionsExecuted.push(`[Taille] ${dec.action} ${sym} refusé : ${sizing.reason}`);
 
     if (sizing.notionalUsd >= 10 && liveProj.cashUsd >= sizing.notionalUsd) {
       try {

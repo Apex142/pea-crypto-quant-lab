@@ -109,18 +109,26 @@ export async function syncCryptoNewsFeeds(
     })
   );
 
-  // 14th source: GDELT v2 Crypto & Digital Assets global stream
+  // 14th source: GDELT v2 Crypto & Digital Assets global stream (strict title filter + canonical ISO date)
+  const CRYPTO_TITLE_RE = /(bitcoin|btc|ethereum|eth|solana|sol|crypto|blockchain|defi|binance|coinbase|stablecoin|usdt|usdc|xrp|ripple|doge|etf|web3|altcoin|token|mining|miner|ledger|wallet|sec|fomc|fed)/i;
+  const toIsoGdelt = (raw?: string): string => {
+    if (!raw) return now;
+    const m = raw.match(/^(\d{4})(\d{2})(\d{2})T?(\d{2})(\d{2})(\d{2})Z?$/);
+    return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z` : now;
+  };
   try {
     const q = "(%22bitcoin%22%20OR%20%22ethereum%22%20OR%20%22cryptocurrency%22%20OR%20%22solana%22%20OR%20%22stablecoin%22)%20sourcelang:eng";
-    const res = await fetch(`https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&mode=ArtList&maxrecords=15&format=json&sort=DateDesc`, {
+    const res = await fetch(`https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&mode=ArtList&maxrecords=20&format=json&sort=DateDesc`, {
       signal: AbortSignal.timeout(6500),
     });
     if (res.ok) {
       const json = (await res.json()) as { articles?: Array<{ url?: string; title?: string; domain?: string; seendate?: string }> };
       withCryptoTransaction(db, () => {
+        // Purge legacy malformed GDELT rows (non-ISO seendate that sorted above real ISO dates)
+        db.prepare(`DELETE FROM crypto_news_items WHERE source LIKE 'GDELT%' AND published_at NOT LIKE '____-__-__%'`).run();
         for (const a of json.articles ?? []) {
-          if (!a.url || !a.title) continue;
-          const pub = a.seendate ?? now;
+          if (!a.url || !a.title || !CRYPTO_TITLE_RE.test(a.title)) continue;
+          const pub = toIsoGdelt(a.seendate);
           const summary = `Signal secondaire GDELT Crypto (${a.domain ?? "web"}) — à corroborer.`;
           const related = extractRelatedSymbols(a.title);
           const hash = crypto.createHash("sha256").update(`${a.url}|${a.title}|${pub}`).digest("hex");

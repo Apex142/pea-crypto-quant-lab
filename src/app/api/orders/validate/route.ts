@@ -1,3 +1,4 @@
+import { withPeaRoute } from "@/lib/db/pea-state";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db/client";
@@ -17,7 +18,7 @@ const ValidateSchema = z.object({
   note: z.string().max(500).optional(),
 });
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
   try {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
@@ -45,3 +46,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withPeaRoute(POSTHandler, true);

@@ -1,3 +1,4 @@
+import { withCryptoState } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
@@ -35,6 +36,7 @@ export async function POST(req: Request) {
         }
       };
       try {
+        const output = await withCryptoState(async () => {
         await hydrateCryptoDbFromCloud();
         const db = getCryptoDb();
         const snapshot = buildScienceSnapshot(db, assetKey);
@@ -76,7 +78,9 @@ export async function POST(req: Request) {
           (p) => send("progress", p)
         );
         await persistCryptoDbToCloud(db);
-        send("result", result);
+        return result;
+        }, true);
+        send("result", output);
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur Comité Crypto" });
       } finally {

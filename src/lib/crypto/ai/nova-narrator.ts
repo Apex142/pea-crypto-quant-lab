@@ -8,7 +8,7 @@ function simplifyGuardReason(raw: string): string {
   if (/BOUCLIER BLACK-SWAN|VIGILANCE CHOC/i.test(raw)) return "alerte choc/actu critique en cours";
   if (/Spread|Coût d'exécution|illiquide/i.test(raw)) return "frais ou spread trop élevés sur le carnet";
   if (/Garde Anti-Squeeze/i.test(raw)) return "risque de rebond violent contre un short";
-  if (/Garde Bandit UCB1/i.test(raw)) return "stratégie short récemment perdante (Bandit ML)";
+  if (/Garde Bandit UCB1/i.test(raw)) return "historique récent défavorable pour cette stratégie (Bandit ML)";
   if (/Garde ML Actif/i.test(raw)) return "espérance de gain ML jugée insuffisante";
   if (/Hystérésis|Turnover/i.test(raw)) return "gain attendu trop faible pour payer les frais";
   if (/EMA50/i.test(raw)) return "tendance 4h pas encore alignée";
@@ -50,7 +50,7 @@ export function buildPostExecutionNovaSummary(params: {
   } = params;
 
   const wantedTrades = aiOut.decisions.filter((d) => d.action === "BUY" || d.action === "SHORT" || d.action === "SELL" || d.action === "COVER");
-  const blockedActions = actionsExecuted.filter((a) => /bloqué|refusée|ignoré|Hystérésis|Bouclier/i.test(a));
+  const blockedActions = actionsExecuted.filter((a) => /bloqu|refus|ignor|Hystérésis|Bouclier|Diversification|Cooldown|Circuit-Breaker/i.test(a));
   const executedMsgs = actionsExecuted.filter((a) => /\[SIMULATION\]/i.test(a));
   const stopMoves = actionsExecuted.filter((a) => /Stop .* verrouillé|sécurisé au breakeven|remonté|abaissé/i.test(a));
 
@@ -79,7 +79,7 @@ export function buildPostExecutionNovaSummary(params: {
   } else if (ordersExecuted === 0 && blockedActions.length > 0) {
     parts.push(`🛡️ Pourquoi 0 ordre : bloqué par sécurité (${simplifyGuardReason(blockedActions[0])}) pour éviter un piège.`);
   } else if (ordersExecuted === 0 && wantedTrades.length > 0) {
-    parts.push(`ℹ️ Pourquoi 0 ordre : taille ou cash insuffisant après calcul du risque, aucun ordre forcé.`);
+    parts.push(`ℹ️ Aucun ordre exécuté : la proposition n'a pas franchi tous les contrôles d'exécution. Consulte le journal des décisions.`);
   } else {
     parts.push(`✅ Discipline tenue : 0 frais inutiles dépensés sur ce cycle.`);
   }

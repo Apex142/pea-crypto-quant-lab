@@ -34,7 +34,8 @@ export function computeScientificKellySizing(params: {
   const { input, promotionStatus, probs, expRet, bandit, drift } = params;
   const { side, equityUsd, cashUsd, currentGrossExposureUsd, requestedAllocPct, stopDistanceFrac } = input;
 
-  if (equityUsd <= 0 || cashUsd < 10) {
+  if (![equityUsd, cashUsd, currentGrossExposureUsd, requestedAllocPct, stopDistanceFrac].every(Number.isFinite) ||
+      equityUsd <= 0 || cashUsd < 10 || requestedAllocPct <= 0 || currentGrossExposureUsd < 0 || stopDistanceFrac < 0) {
     return { notionalUsd: 0, kellyFraction: 0, sizingMultiplier: 0, riskCapUsd: 0, reason: "Cash insuffisant (< 10 $)." };
   }
 
@@ -61,7 +62,8 @@ export function computeScientificKellySizing(params: {
 
   // 3) Asymmetric Fractional Kelly from Dual-Head E[r] + Calibrated Probability Edge
   const sigmaDec = Math.max(0.015, expRet.residualVolPct / 100);
-  const netDec = expRet.expectedNetReturnPct / 100;
+  const netDec = Number.isFinite(expRet.lowerBoundNetPct)
+    ? Math.max(0, Math.min(expRet.expectedNetReturnPct, expRet.lowerBoundNetPct)) / 100 : 0;
   const rawKelly = netDec > 0 ? netDec / (sigmaDec * sigmaDec) : 0;
   const fracKelly = clip(kellyScale * rawKelly, 0, maxAssetW);
 
@@ -70,12 +72,13 @@ export function computeScientificKellySizing(params: {
     const probScale = edge <= -0.15 ? 0.55 : edge < 0.05 ? 0.85 : edge >= 0.30 ? 1.32 : edge >= 0.15 ? 1.15 : 1.0;
     const kellyBoost = expRet.positiveExpectancy ? clip(0.92 + fracKelly * 0.95, 0.85, 1.25) : 0.8;
     sizingMult = clip(probScale * kellyBoost * bandit.sizingTilt * drift.riskDampener, 0.5, isAPlusConvex ? 1.35 : 1.25);
-  } else {
-    sizingMult = clip(bandit.sizingTilt * drift.riskDampener, 0.75, 1.1);
-  }
+  } // SHADOW observations never alter mechanical position size.
 
-  const requestedWeight = clip(requestedAllocPct / 100, 0.12, maxAssetW);
-  const targetWeight = clip(requestedWeight * sizingMult, 0.1, maxAssetW);
+  const requestedWeight = clip(requestedAllocPct / 100, 0, maxAssetW);
+  // The caller has already applied portfolio/stress/crowding scalars. Never undo those
+  // reductions with a minimum allocation or a model multiplier greater than one.
+  const targetWeight = Math.min(requestedWeight, requestedWeight * sizingMult,
+    promotionStatus === "ACTIVE" ? fracKelly : maxAssetW);
   const targetUsd = equityUsd * targetWeight;
 
   // Strict min across all scientific risk caps — NEVER round UP past risk cap!
@@ -89,7 +92,7 @@ export function computeScientificKellySizing(params: {
     riskCapUsd: Number(riskCapUsd.toFixed(2)),
     reason:
       notionalUsd >= 10
-        ? `${isAPlusConvex ? "A+ Kelly0.4" : "Kelly¼"}=${(fracKelly * 100).toFixed(1)}%, mult=${sizingMult.toFixed(2)}×, capStop=${riskCapUsd.toFixed(1)}$ (drift ${drift.status}).`
+        ? `${promotionStatus === "SHADOW" ? "Base mécanique (ML SHADOW)" : `${isAPlusConvex ? "A+ Kelly0.4" : "Kelly¼"}=${(fracKelly * 100).toFixed(1)}%`}, mult=${sizingMult.toFixed(2)}×, capStop=${riskCapUsd.toFixed(1)}$.`
         : `Taille admissible (${admissibleUsd.toFixed(2)} $) < 10 $ minimum — reste en cash.`,
   };
 }

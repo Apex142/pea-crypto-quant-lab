@@ -4,6 +4,8 @@ import React, { useEffect, useState } from "react";
 import DashboardApp from "./DashboardApp";
 import CryptoTradingApp from "./crypto/CryptoTradingApp";
 
+import ApiAccessGate from "./ApiAccessGate";
+
 type AppMode = "ETF" | "TRADING";
 
 export default function ModeShell() {
@@ -20,7 +22,7 @@ export default function ModeShell() {
   };
 
   return (
-    <div>
+    <ApiAccessGate><div>
       <div className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
           <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
@@ -49,6 +51,6 @@ export default function ModeShell() {
         </div>
       </div>
       {mode === "ETF" ? <DashboardApp /> : <CryptoTradingApp />}
-    </div>
+    </div></ApiAccessGate>
   );
 }

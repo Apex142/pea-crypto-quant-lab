@@ -8,6 +8,7 @@ import {
   TrainingSample,
 } from "./types";
 import { clip, predictWithParams, PRIOR_B, PRIOR_W } from "./features";
+import { purgedTemporalSplit } from "./temporal-split";
 
 export interface SoftmaxRidgeParams {
   W: [number[], number[], number[]];
@@ -78,9 +79,7 @@ export function calibrateTemperature(
   if (trainSamples.length < 16) return 1.25;
   // Strictly out-of-fold inside the training window (never touches OOS!):
   // Fit sub-model on first 70% of train, optimize temperature T >= 1.0 on unseen trailing 30% of train.
-  const split = Math.floor(trainSamples.length * 0.7);
-  const subTrain = trainSamples.slice(0, split);
-  const calSlice = trainSamples.slice(split);
+  const { train: subTrain, test: calSlice } = purgedTemporalSplit(trainSamples, 0.7);
   if (subTrain.length < 8 || calSlice.length < 4) return 1.25;
 
   const subFit = fitSoftmaxRidge(subTrain, 4.0, 55, 0.08);
@@ -114,7 +113,8 @@ export function evaluateOosMetrics(
   W: [number[], number[], number[]],
   B: [number, number, number],
   classPriorProbs: [number, number, number],
-  temperature = 1.0
+  temperature = 1.0,
+  predictor?: (sample: TrainingSample) => { pLong: number; pFlat: number; pShort: number }
 ): Omit<OnlineMlOosMetrics, "purgedCount"> {
   if (oosSamples.length === 0) {
     return {
@@ -137,7 +137,7 @@ export function evaluateOosMetrics(
   const bins = Array.from({ length: 5 }, () => ({ count: 0, confSum: 0, accSum: 0 }));
 
   for (const s of oosSamples) {
-    const p = predictWithParams(s.x, W, B, temperature);
+    const p = predictor ? predictor(s) : predictWithParams(s.x, W, B, temperature);
     const pArr = [p.pLong, p.pFlat, p.pShort];
     let bModel = 0;
     let bPrior = 0;

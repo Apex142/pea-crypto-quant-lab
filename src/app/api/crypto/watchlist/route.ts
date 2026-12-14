@@ -1,3 +1,4 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCryptoDb, withCryptoTransaction } from "@/lib/crypto/db/client";
@@ -30,7 +31,7 @@ const AddSchema = z.object({
 });
 const RemoveSchema = z.object({ action: z.literal("remove"), assetKey: z.string().min(3) });
 
-export async function POST(req: Request) {
+async function POSTHandler(req: Request) {
   try {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
@@ -65,3 +66,5 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur watchlist" }, { status: 400 });
   }
 }
+
+export const POST = withCryptoRoute(POSTHandler, true);

@@ -124,7 +124,7 @@ export function buildScenarioMetrics(params: {
     tradesExecuted: trades,
     winRatePct,
     profitFactor: Number(pf.toFixed(2)),
-    passesInstitutionalGate: totalRetPct > 0 && sharpeAnn >= 0.8 && dsr >= 0.85 && pf >= 1.25,
+    passesInstitutionalGate: dailyRets.length >= 365 && totalRetPct > 0 && sharpeAnn >= 0.8 && dsr >= 0.85 && pf >= 1.25 && lcb95 > 0,
   };
 }
 
@@ -140,19 +140,26 @@ export function computeEqualWeightBenchmark(
   let bhMaxDd = 0;
   let bhPeak = 1;
   let bhFinal = 1;
-  const firstClose = new Map<string, number>();
-  for (const s of syms) firstClose.set(s, byDate.get(s)?.get(dates[startIdx])?.close ?? seriesBySym.get(s)?.[0]?.close ?? 1);
+  // Fixed initial capital sleeves: unlisted assets keep their own cash reserve. A new
+  // listing can never dilute existing holdings or manufacture a change in portfolio NAV.
+  if (!syms.length || startIdx >= dates.length) return { returnPct: 0, maxDrawdownPct: 0 };
+  const sleeve = 1 / syms.length;
+  const qty = new Map<string, number>();
+  const markedValue = new Map(syms.map((s) => [s, sleeve]));
 
   for (let i = startIdx; i < dates.length; i++) {
     const d = dates[i];
-    let sum = 0;
-    let cnt = 0;
     for (const s of syms) {
       const b = byDate.get(s)?.get(d);
-      const fc = firstClose.get(s) ?? 0;
-      if (b && fc > 0) { sum += b.close / fc; cnt++; }
+      if (!b || b.close <= 0) continue;
+      if (!qty.has(s)) {
+        const entry = i === startIdx ? b.close : b.open;
+        if (!(entry > 0)) continue;
+        qty.set(s, sleeve / entry);
+      }
+      markedValue.set(s, qty.get(s)! * b.close);
     }
-    const nav = cnt > 0 ? sum / cnt : bhFinal;
+    const nav = [...markedValue.values()].reduce((a, b) => a + b, 0);
     bhFinal = nav;
     if (nav > bhPeak) bhPeak = nav;
     const dd = ((bhPeak - nav) / bhPeak) * 100;

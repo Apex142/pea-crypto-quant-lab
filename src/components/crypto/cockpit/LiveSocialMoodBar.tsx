@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, Flame, Globe, MessageSquare, Newspaper, Refresh
 
 interface ReactionItem {
   source: string; kind?: "reaction" | "post" | "discussion"; text: string; contextTitle?: string;
-  url?: string; author?: string; engagement?: number; sentiment?: "BULL" | "BEAR" | "HYPE" | "NEUTRAL"; seenAt?: string;
+  url?: string; author?: string; engagement?: number; sentiment?: "BULL" | "BEAR" | "HYPE" | "NEUTRAL"; publishedAt?: string; seenAt?: string;
 }
 interface SocialSnapshot {
   observedAt: string;
@@ -156,7 +156,12 @@ export function LiveSocialMoodBar() {
                       <span className={`px-1.5 py-0 rounded border text-[9px] font-medium ${sb.cls}`}>{sb.txt}</span>
                       {(p.engagement ?? 0) > 0 && <span className="text-slate-500">• {p.engagement} interac.</span>}
                     </div>
-                    <span>{p.seenAt?.slice(11, 16) ?? ""}</span>
+                    <span>{(() => {
+                      const ts = p.publishedAt ? Date.parse(p.publishedAt) : NaN;
+                      if (!Number.isFinite(ts)) return p.seenAt?.slice(11, 16) ?? "";
+                      const mins = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+                      return mins < 1 ? "à l'instant" : mins < 60 ? `il y a ${mins} min` : `il y a ${Math.floor(mins / 60)} h`;
+                    })()}</span>
                   </div>
                   {p.contextTitle && <div className="text-[10px] text-sky-300/90 italic">↳ En réaction à : « {p.contextTitle} »</div>}
                   {p.url ? (

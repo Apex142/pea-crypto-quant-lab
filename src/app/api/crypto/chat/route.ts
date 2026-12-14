@@ -1,3 +1,4 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { spawn } from "child_process";
 import fs from "fs";
@@ -13,7 +14,7 @@ import { sanitizeFenceText, verifyMutationRequest } from "@/lib/security/api-aut
 
 export const dynamic = "force-dynamic";
 
-export async function POST(req: Request) {
+async function POSTHandler(req: Request) {
   try {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
@@ -125,3 +126,5 @@ ${safeUserMsg}
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur chat Nova" }, { status: 500 });
   }
 }
+
+export const POST = withCryptoRoute(POSTHandler, true);

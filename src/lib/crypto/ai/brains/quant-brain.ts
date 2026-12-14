@@ -12,9 +12,9 @@ export interface QuantDecisionParams {
   mlModel?: OnlineMlModelSummary;
 }
 
-const isShortArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "BREAKDOWN_SHORT"); return Boolean(a && a.pulls >= 6 && a.discountedWinRatePct < 35 && a.avgNetReturnPct <= -0.5); };
-const isLongArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "MOMENTUM_LONG"); return Boolean(a && a.pulls >= 6 && a.discountedWinRatePct < 30 && a.avgNetReturnPct <= -0.5); };
-const isLongArmWinning = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "MOMENTUM_LONG"); return Boolean(a && a.pulls >= 4 && a.discountedWinRatePct >= 55 && a.avgNetReturnPct >= 0); };
+const isShortArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "BREAKDOWN_SHORT"); return Boolean(m?.promotionStatus === "ACTIVE" && a && a.pulls >= 6 && a.discountedWinRatePct < 35 && a.avgNetReturnPct <= -0.5); };
+const isLongArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "MOMENTUM_LONG"); return Boolean(m?.promotionStatus === "ACTIVE" && a && a.pulls >= 6 && a.discountedWinRatePct < 30 && a.avgNetReturnPct <= -0.5); };
+const isLongArmWinning = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "MOMENTUM_LONG"); return Boolean(m?.promotionStatus === "ACTIVE" && a && a.pulls >= 4 && a.discountedWinRatePct >= 55 && a.avgNetReturnPct >= 0); };
 
 function buildPositionDecisions(params: QuantDecisionParams, shortBleeding: boolean): AutonomousDecisionOutput["decisions"] {
   const { portfolio, regime, btcChange24hPct, signals } = params;

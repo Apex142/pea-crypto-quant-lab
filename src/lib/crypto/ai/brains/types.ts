@@ -117,6 +117,7 @@ export interface AutonomousCycleReport {
 }
 
 export interface BrainExecutionContext {
+  deadlineAtMs?: number;
   prompt: string;
   portfolio: PaperPortfolioProjection;
   regime: "ATTACK_HIGH_DISPERSION" | "ATTACK_MODERATE" | "DEFENSIVE_CASH";

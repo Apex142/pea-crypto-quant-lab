@@ -1,4 +1,5 @@
 import { computeMultiSpeedTsmomForecast, DEFAULT_TSMOM_HORIZONS } from "../quant/tsmom-forecast";
+import { assessHistoricalValidation, RobustnessScenario } from "./validation-gates";
 import {
   buildScenarioMetrics,
   computeDeflatedSharpeRatio,
@@ -10,13 +11,15 @@ import {
 export { computeDeflatedSharpeRatio };
 export type { DailyOhlcvBar, MultiYearScenarioMetrics };
 
-export interface LeaveOneOutResult {
+export interface LeaveOneOutResult extends RobustnessScenario {
   droppedAsset: string;
-  stressed2xReturnPct: number;
-  stressed2xSharpe: number;
 }
 
 export interface NestedValidationReport {
+  validationScope: "DAILY_TSMOM_ONLY";
+  scopeDisclosure: string;
+  benchmarkDisclosure: string;
+  validationChecks: Array<{ label: string; passed: boolean }>;
   assetsTested: string[];
   totalAssetDays: number;
   startDate: string;
@@ -42,12 +45,8 @@ const SECTOR_MAP: Record<string, string> = {
   XRP: "PAY", LTC: "PAY", BCH: "PAY", DOGE: "MEME",
 };
 
-/**
- * F3 — Strictly Causal 30-Asset (~55,000+ Asset-Days) Walk-Forward Validator (<= 200 lines):
- * - Shared AQR/Man AHL/Carver Multi-Speed Vol-Scaled TSMOM [10,30,60] + High-Conviction Filter (minF=0.50)
- * - Codex Lagged Unscaled 30d-EWMA Portfolio Volatility Targeting: g_t = min(1, 0.14 / max(sigma_t-, 0.05))
- * - Universe-proportional Carver Relative Position Buffer (crushes turnover & 2x-cost bleed)
- * - Signal strictly at closed bar t -> executed at bar t+1 open (ZERO look-ahead, ZERO pre-listing backfill).
+/** Fixed daily TSMOM [10,30,60] + lagged EWMA volatility targeting and relative position buffer.
+ * Closed bar t signals execute at t+1 open. This is separate from the autonomous intraday policy.
  */
 function simulateCodexVolTargetedScenario(
   seriesBySym: Map<string, DailyOhlcvBar[]>,
@@ -176,21 +175,23 @@ export function runNestedMultiYearValidation(
     for (const g of groups) {
       const sub = new Map<string, DailyOhlcvBar[]>();
       for (const s of syms) if (!g.drop.has(s)) sub.set(s, seriesBySym.get(s)!);
-      if (sub.size >= 2) {
+      if (g.drop.size > 0 && sub.size >= 2) {
         const m = simulateCodexVolTargetedScenario(sub, dates, 2.0, horizons, targetAnnVol);
-        leaveOneOut.push({ droppedAsset: g.label, stressed2xReturnPct: m.totalReturnPct, stressed2xSharpe: m.sharpeAnn });
+        leaveOneOut.push({ droppedAsset: g.label, stressed2xReturnPct: m.totalReturnPct, stressed2xSharpe: m.sharpeAnn,
+          stressed2xLcb95Pct: m.bootstrapDailyLcb95Pct, stressed2xDsr: m.deflatedSharpeProb, passesRobustnessGate: m.passesInstitutionalGate });
       }
     }
   }
   const posLoo = leaveOneOut.filter((x) => x.stressed2xReturnPct > 0).length;
-  const verdict: NestedValidationReport["verdict"] =
-    stressed2x.totalReturnPct > 0 && stressed2x.sharpeAnn >= 0.8 && (leaveOneOut.length === 0 || posLoo === leaveOneOut.length)
-      ? "VALIDATED_EDGE_2X"
-      : normal1x.totalReturnPct > 0 && normal1x.sharpeAnn >= 0.6 ? "MARGINAL_EDGE_1X_ONLY" : "NO_ROBUST_EDGE";
+  const evaluatedDays = Math.max(0, dates.length - warmup - 1);
+  const { verdict, validationChecks } = assessHistoricalValidation({ normal: normal1x, stressed: stressed2x, leaveOneOut, evaluatedDays, assets: syms.length });
 
   return {
+    validationScope: "DAILY_TSMOM_ONLY", validationChecks,
+    scopeDisclosure: "Valide uniquement la stratégie TSMOM quotidienne figée : ni les décisions Gemini/Codex, ni le scanner intraday, ni le ML autonome en production.",
+    benchmarkDisclosure: "Poches initiales égales ; cash réservé jusqu'au listing, entrée au premier open disponible après le départ, puis conservation des parts (dernière valorisation connue si une bougie manque). Univers actuel soumis au biais de survivance.",
     assetsTested: syms, totalAssetDays, startDate: dates[warmup] ?? "", endDate: dates[dates.length - 1] ?? "",
-    totalDays: Math.max(0, dates.length - warmup), horizons: [...horizons], targetAnnVolPct: Math.round(targetAnnVol * 100),
+    totalDays: evaluatedDays, horizons: [...horizons], targetAnnVolPct: Math.round(targetAnnVol * 100),
     survivorshipDisclosure: "Biais de survivance déclaré : univers composé de 30 majors actuels Binance Spot (aucun backfill pré-listing ; bougies clôturées uniquement).",
     benchmarkEqualWeightReturnPct: bm.returnPct, benchmarkMaxDrawdownPct: bm.maxDrawdownPct,
     normal1x, stressed2x, leaveOneOutPositiveRatio: `${posLoo}/${leaveOneOut.length}`, leaveOneOut, verdict,

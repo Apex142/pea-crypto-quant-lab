@@ -105,8 +105,8 @@ function precomputeCausalFeatures(bars: CryptoBar[]) {
   const dd60 = new Array<number>(n).fill(0);
   const adv20Usd = new Array<number>(n).fill(1_000_000);
 
-  let k20 = 2 / 21;
-  let k50 = 2 / 51;
+  const k20 = 2 / 21;
+  const k50 = 2 / 51;
   let avgGain = 0;
   let avgLoss = 0;
   let ewmaVar = 0.0009;

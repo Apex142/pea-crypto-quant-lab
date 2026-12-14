@@ -1,6 +1,8 @@
 import Database from "better-sqlite3";
 import { withCryptoTransaction } from "../db/client";
 import { PaperPortfolioProjection } from "./paper-engine";
+import { computeEquityMetrics, getSimulationStart } from "../quant/equity-metrics";
+import { computeRealizedTradeMetrics } from "./realized-metrics";
 
 export interface Operational30DayTracker {
   startedAt: string;
@@ -13,7 +15,7 @@ export interface Operational30DayTracker {
   profitPct: number;
   maxDrawdownPct: number;
   readinessChecks: Array<{ label: string; passed: boolean; detail: string }>;
-  verdict: "EN_VALIDATION_30J" | "PRET_POUR_PASSAGE_REEL" | "AJUSTEMENT_REQUIS";
+  verdict: "EN_VALIDATION_30J" | "VALIDATION_SIMULATION_OK" | "AJUSTEMENT_REQUIS";
 }
 
 export function recordLiveEquitySnapshot(
@@ -46,24 +48,26 @@ export function compute30DayOperationalTracker(
   db: Database.Database,
   proj: PaperPortfolioProjection
 ): Operational30DayTracker {
-  const firstEntry = db
-    .prepare("SELECT MIN(created_at) AS first_at FROM paper_ledger_entries")
-    .get() as { first_at: string | null };
-  const startedAt = firstEntry.first_at ?? new Date().toISOString();
-  const daysElapsed = Math.max(1, Math.min(30, Math.ceil((Date.now() - new Date(startedAt).getTime()) / 86_400_000)));
-  const totalCycles = (db.prepare("SELECT COUNT(*) AS c FROM paper_autopilot_logs").get() as { c: number }).c;
-  const totalTrades = (db.prepare("SELECT COUNT(*) AS c FROM paper_orders WHERE status = 'FILLED'").get() as { c: number }).c;
+  const startedAt = getSimulationStart(db);
+  const elapsedDays = Math.max(0, (Date.now() - new Date(startedAt).getTime()) / 86_400_000);
+  const daysElapsed = Math.floor(elapsedDays);
+  const totalCycles = (db.prepare(`SELECT COUNT(*) AS c FROM (
+    SELECT run_at FROM paper_ai_agent_cycles WHERE run_at >= ?
+    UNION SELECT run_at FROM paper_autopilot_logs WHERE run_at >= ?
+  )`).get(startedAt, startedAt) as { c: number }).c;
+  const trades = computeRealizedTradeMetrics(db, startedAt);
+  const totalTrades = trades.totalFilledOrders;
 
   const profitUsd = Number((proj.totalEquityUsd - proj.initialVirtualEquityUsd).toFixed(2));
   const profitPct =
     proj.initialVirtualEquityUsd > 0 ? Number(((profitUsd / proj.initialVirtualEquityUsd) * 100).toFixed(2)) : 0;
 
-  const minEqRow = db.prepare("SELECT MIN(profit_pct) AS min_p FROM paper_equity_history").get() as { min_p: number | null };
-  const maxDrawdownPct = Number(Math.min(0, proj.drawdownFromInitialPct, minEqRow.min_p ?? 0).toFixed(2));
+  const equity = computeEquityMetrics(db, startedAt, proj.initialVirtualEquityUsd, proj.totalEquityUsd);
+  const maxDrawdownPct = Math.min(equity.maxDrawdownPct, proj.drawdownFromInitialPct);
 
   const checks = [
     { label: "Durée d'observation live ≥ 30 jours", passed: daysElapsed >= 30, detail: `Jour ${daysElapsed} / 30` },
-    { label: "Nombre de trades simulés ≥ 15", passed: totalTrades >= 15, detail: `${totalTrades} / 15 ordres exécutés` },
+    { label: "Positions simulées clôturées ≥ 15", passed: trades.closedTrades >= 15, detail: `${trades.closedTrades} / 15 positions (${totalTrades} ordres)` },
     {
       label: "Profit net positif après frais & slippage",
       passed: profitUsd > 0,
@@ -72,13 +76,13 @@ export function compute30DayOperationalTracker(
     { label: "Drawdown maîtrisé (> −30 %)", passed: maxDrawdownPct > -30, detail: `${maxDrawdownPct.toFixed(1)} %` },
     {
       label: "Intégrité comptable partie double",
-      passed: proj.invariantBalanced,
-      detail: proj.invariantBalanced ? "Équilibré au micro-dollar" : "Erreur comptable",
+      passed: proj.invariantBalanced && trades.accountingComplete,
+      detail: proj.invariantBalanced && trades.accountingComplete ? "Équilibré au micro-dollar" : "Comptabilité incomplète ou déséquilibrée",
     },
   ];
 
   const verdict: Operational30DayTracker["verdict"] = checks.every((c) => c.passed)
-    ? "PRET_POUR_PASSAGE_REEL"
+    ? "VALIDATION_SIMULATION_OK"
     : maxDrawdownPct <= -30
     ? "AJUSTEMENT_REQUIS"
     : "EN_VALIDATION_30J";
@@ -87,7 +91,7 @@ export function compute30DayOperationalTracker(
     startedAt,
     daysElapsed,
     targetDays: 30,
-    progressPct: Math.min(100, Math.round((daysElapsed / 30) * 100)),
+    progressPct: Math.min(100, Math.floor((elapsedDays / 30) * 100)),
     totalCyclesRun: totalCycles,
     totalTrades,
     profitUsd,

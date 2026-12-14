@@ -1,3 +1,4 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { CryptoSector, DEFAULT_CRYPTO_WATCHLIST } from "@/lib/crypto/db/schema";
@@ -10,7 +11,7 @@ const SECTOR_MAP = new Map<string, CryptoSector>(
   DEFAULT_CRYPTO_WATCHLIST.map((w) => [w.symbol.toUpperCase(), w.sector])
 );
 
-export async function GET(req: Request) {
+async function GETHandler(req: Request) {
   try {
     const url = new URL(req.url);
     const initialCapital = Number(url.searchParams.get("capital") ?? 100);
@@ -62,3 +63,5 @@ export async function GET(req: Request) {
     );
   }
 }
+
+export const GET = withCryptoRoute(GETHandler, false);

@@ -3,11 +3,11 @@ import Database from "better-sqlite3";
 import { sanitizeFenceText } from "../../security/api-auth";
 import { getCryptoBars } from "../providers/market";
 import { computeCryptoScienceSnapshot } from "../quant/science-engine";
-import { OnlineMlModelSummary } from "../quant/online-ml";
+import { MlFeatureVector, OnlineMlModelSummary } from "../quant/online-ml";
 import { PaperPortfolioProjection } from "../execution/paper-engine";
 import { IntradayBreakoutSignal } from "../execution/live-autopilot";
 import { OrderBookMicro } from "./brains/types";
-import { SECTOR_BY_SYM } from "./market-context";
+import { SECTOR_BY_SYM, createCanonicalMlFeatureResolver } from "./market-context";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 
 /**
@@ -24,6 +24,7 @@ export function buildOptimizedAiDossier(params: {
   orderBooks?: Map<string, OrderBookMicro>;
   sectorPerf24h?: Record<string, { avg24hPct: number; leaders: string[] }>;
   mlModel?: OnlineMlModelSummary;
+  getFeatures?: (sig: IntradayBreakoutSignal) => MlFeatureVector;
 }) {
   const { db, portfolio, regime, dispersionPct, btcChange24hPct, signals } = params;
   const btcBars = getCryptoBars(db, "coingecko:bitcoin:native:-", "1d", 260);
@@ -33,6 +34,9 @@ export function buildOptimizedAiDossier(params: {
     .prepare("SELECT value FROM crypto_macro_snapshots WHERE series_id = 'CRYPTO_FEAR_GREED' ORDER BY observed_at DESC LIMIT 1")
     .get() as { value: number } | undefined;
   const fearGreedVal = fngRow?.value ?? 50;
+  const mlActive = params.mlModel?.promotionStatus === "ACTIVE";
+  const getFeatures = params.getFeatures ?? createCanonicalMlFeatureResolver({ db,
+    orderBooks: params.orderBooks ?? new Map(), dispersionPct, btcChange24hPct, currentFearGreed: fearGreedVal });
 
   const enrichedCandidates = signals.slice(0, 12).map((s) => {
     const bars = getCryptoBars(db, s.assetKey, "1d", 260);
@@ -52,23 +56,7 @@ export function buildOptimizedAiDossier(params: {
     const ob = params.orderBooks?.get(s.binanceSymbol) ?? null;
     const fundingPct = der?.funding_rate != null ? Number((der.funding_rate * 100).toFixed(4)) : null;
 
-    const mlProbs = params.mlModel?.predictProbs({
-      rvol1h: s.rvol1h,
-      atr4hPct: s.atr4hPct,
-      breakout4h: s.breakout4h ? 1 : 0,
-      breakdown4h: s.breakdown4h ? 1 : 0,
-      aboveEma50_4h: s.aboveEma50_4h ? 1 : 0,
-      aboveVwap15m: s.aboveVwap15m ? 1 : 0,
-      rsi15m: s.rsi15m,
-      orderbookImbalance: ob?.bidAskImbalance ?? 0,
-      fundingPct: fundingPct ?? 0,
-      fundingKnown: fundingPct !== null ? 1 : 0,
-      dispersionPct,
-      btc24hPct: btcChange24hPct,
-      kalmanVelPct: snap?.kalman.value.velocityDailyPct ?? 0,
-      hurst: snap?.hurst.value.hurst ?? 0.5,
-      fearGreed: fearGreedVal,
-    });
+    const mlProbs = mlActive ? params.mlModel!.predictProbs(getFeatures(s)) : null;
 
     return {
       symbol: s.symbol,
@@ -148,7 +136,7 @@ export function buildOptimizedAiDossier(params: {
       : null,
     sectorPerf24h: params.sectorPerf24h ?? {},
     candidates: enrichedCandidates,
-    onlineMl: params.mlModel
+    onlineMl: params.mlModel && mlActive
       ? {
           status: params.mlModel.promotionStatus,
           brierSkillOos: params.mlModel.oosMetrics.brierSkillScore,
@@ -159,7 +147,7 @@ export function buildOptimizedAiDossier(params: {
           bandit: params.mlModel.bandit ?? null,
           recentMistakesToAvoid: params.mlModel.recentMistakes.slice(0, 4).map((m) => m.lesson),
         }
-      : null,
+      : { status: "SHADOW", instruction: "Modèle candidat en observation uniquement : ignore ses prédictions, son Bandit et ses leçons pour les décisions réelles simulées." },
     recentAiMemory: recentCycles,
   };
 

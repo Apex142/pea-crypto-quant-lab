@@ -28,6 +28,14 @@ export function recordCycleMlExperiences(params: {
     const act = decBySym.get(s.symbol.toUpperCase()) ?? "SKIP";
     const posDir = posDirBySym.get(s.symbol.toUpperCase());
     const sideForPred: "LONG" | "SHORT" = act === "SHORT" || (act === "HOLD" && posDir === "SHORT") ? "SHORT" : "LONG";
+    const candidateProbs = mlModel.predictCandidateProbs?.(feat);
+    const matchingOrder = createdAt ? db.prepare(
+      "SELECT id FROM paper_orders WHERE asset_key=? AND side=? AND status='FILLED' AND created_at>=? ORDER BY id DESC LIMIT 1"
+    ).get(s.assetKey, act, createdAt) as { id: number } | undefined : undefined;
+    const observation = { ...feat, _observationKind: "DECISION_INTENT", _executionStatus: matchingOrder ? "FILLED" : "NOT_EXECUTED",
+      _executionOrderId: matchingOrder?.id, _modelRecipe: mlModel.modelVersion, _promotionStatus: mlModel.promotionStatus,
+      _candidateProbs: candidateProbs, _candidateExpectedReturn: mlModel.predictCandidateExpectedReturn?.(feat, sideForPred),
+      _operationalProb: mlModel.predictWinProb(feat, sideForPred) };
     recordMlExperience(db, {
       assetKey: s.assetKey,
       symbol: s.symbol,
@@ -35,8 +43,8 @@ export function recordCycleMlExperiences(params: {
       positionDirection: posDir,
       brainUsed,
       entryPriceUsd: s.priceUsd,
-      features: feat,
-      predictedProb: mlModel.predictWinProb(feat, sideForPred),
+      features: observation,
+      predictedProb: candidateProbs ? sideForPred === "SHORT" ? candidateProbs.pShort : candidateProbs.pLong : mlModel.predictWinProb(feat, sideForPred),
       createdAt,
     });
   }
@@ -112,6 +120,7 @@ export function serializeMlSummary(ml: OnlineMlModelSummary) {
     ensemble: ml.ensemble ?? null,
     drift: ml.drift ?? null,
     metaParams: ml.metaParams ?? null,
+    candidateDiagnostics: ml.candidateDiagnostics ?? null,
     trainedSamples: ml.trainedSamples,
     totalRecorded: ml.totalRecorded,
     liveAccuracyPct: ml.liveAccuracyPct,

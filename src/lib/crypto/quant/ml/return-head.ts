@@ -111,8 +111,7 @@ export function evaluateReturnHeadOos(
   let dirTot = 0;
   let dirOk = 0;
   for (const s of oosSamples) {
-    let pred = model.b;
-    for (let j = 0; j < NUM_FEATURES; j++) pred += model.w[j] * s.x[j];
+    const pred = predictExpectedReturnFromHead(s.x, model, "LONG").expectedRawReturnPct;
     maeSum += Math.abs(s.realizedReturnPct - pred);
     if (Math.abs(s.realizedReturnPct) >= DIRECTIONAL_HURDLE_PCT) {
       dirTot++;

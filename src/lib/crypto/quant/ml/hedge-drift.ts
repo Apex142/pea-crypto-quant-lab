@@ -1,5 +1,6 @@
 import {
   DriftMonitorSummary,
+  EMBARGO_MS,
   HedgeEnsembleSummary,
   NUM_CLASSES,
   TrainingSample,
@@ -76,7 +77,9 @@ export function fitHedgeEnsembleAndDrift(
 
   // Fit sub-experts on first 60% of buckets so Hedge + Page-Hinkley run strictly prequentially
   const splitBucket = Math.max(3, Math.floor(orderedBuckets.length * 0.6));
-  const preTrain = orderedBuckets.slice(0, splitBucket).flat();
+  const firstEvalTs = orderedBuckets[splitBucket]?.[0]?.tsMs ?? Infinity;
+  const preTrain = orderedBuckets.slice(0, splitBucket).flat()
+    .filter((s) => Math.max(s.tsMs + EMBARGO_MS, s.evaluatedAtMs) < firstEvalTs);
   const evalBuckets = orderedBuckets.slice(splitBucket);
   const preSlow = fitSoftmaxRidge(reweightSamplesByHalfLife(preTrain, 14, nowMs), l2Slow, 50, 0.08);
   const preFast = fitSoftmaxRidge(reweightSamplesByHalfLife(preTrain, fastHalfLifeDays, nowMs), l2Fast, 50, 0.08);

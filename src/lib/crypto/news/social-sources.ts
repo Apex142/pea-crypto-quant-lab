@@ -4,6 +4,7 @@ import { CrowdPositioningInput, RawSocialPost } from "./social-sentiment-scorer"
 export interface EnrichedRawSocialPost extends RawSocialPost {
   url?: string;
   contextTitle?: string;
+  publishedAt?: string;
   kind: "reaction" | "post" | "discussion";
 }
 
@@ -105,7 +106,7 @@ export async function fetchAllFreeSocialSources(): Promise<RawSocialBundle> {
         source: "HN Réaction", kind: "reaction", text,
         contextTitle: c.story_title ? stripHtml(c.story_title).slice(0, 110) : undefined,
         url: c.objectID ? `https://news.ycombinator.com/item?id=${c.objectID}` : undefined,
-        ageHours: ageFrom(c.created_at, 6), engagement: (c.points ?? 2) + 3, author: c.author,
+        publishedAt: c.created_at, ageHours: ageFrom(c.created_at, 6), engagement: (c.points ?? 2) + 3, author: c.author,
       });
     }
   } else sourcesFailed.push("HN Réactions");
@@ -117,7 +118,7 @@ export async function fetchAllFreeSocialSources(): Promise<RawSocialBundle> {
         const text = stripHtml(m.content ?? "");
         if (!text) continue;
         const eng = (m.favourites_count ?? 0) + (m.reblogs_count ?? 0) * 2 + (m.replies_count ?? 0) * 3;
-        posts.push({ source: "Mastodon", kind: "post", text, url: m.url, ageHours: ageFrom(m.created_at, 2), engagement: eng, author: m.account?.acct });
+        posts.push({ source: "Mastodon", kind: "post", text, url: m.url, publishedAt: m.created_at, ageHours: ageFrom(m.created_at, 2), engagement: eng, author: m.account?.acct });
       }
     } else sourcesFailed.push(label);
   };
@@ -128,7 +129,7 @@ export async function fetchAllFreeSocialSources(): Promise<RawSocialBundle> {
     sourcesOk.push("Reddit Crowd");
     for (const r of redditFeed.items.slice(0, 20)) {
       if (!r.title) continue;
-      posts.push({ source: "Reddit", kind: "discussion", text: stripHtml(r.title), url: r.link, ageHours: ageFrom(r.isoDate, 10), engagement: 6 });
+      posts.push({ source: "Reddit", kind: "discussion", text: stripHtml(r.title), url: r.link, publishedAt: r.isoDate ?? r.pubDate, ageHours: ageFrom(r.isoDate, 10), engagement: 6 });
     }
   } else sourcesFailed.push("Reddit Crowd");
 
@@ -139,7 +140,7 @@ export async function fetchAllFreeSocialSources(): Promise<RawSocialBundle> {
         const title = item.post?.name;
         if (!title) continue;
         const eng = (item.counts?.upvotes ?? 1) + (item.counts?.comments ?? 0) * 2;
-        posts.push({ source: "Lemmy", kind: "discussion", text: stripHtml(title), url: item.post?.ap_id, ageHours: ageFrom(item.post?.published, 12), engagement: eng, author: item.creator?.name });
+        posts.push({ source: "Lemmy", kind: "discussion", text: stripHtml(title), url: item.post?.ap_id, publishedAt: item.post?.published, ageHours: ageFrom(item.post?.published, 12), engagement: eng, author: item.creator?.name });
       }
     } else sourcesFailed.push(label);
   };
@@ -152,7 +153,7 @@ export async function fetchAllFreeSocialSources(): Promise<RawSocialBundle> {
       posts.push({
         source: "HackerNews", kind: "discussion", text: h.title.slice(0, 220),
         url: h.url || (h.objectID ? `https://news.ycombinator.com/item?id=${h.objectID}` : undefined),
-        ageHours: ageFrom(h.created_at, 12), engagement: (h.points ?? 1) + (h.num_comments ?? 0), author: h.author,
+        publishedAt: h.created_at, ageHours: ageFrom(h.created_at, 12), engagement: (h.points ?? 1) + (h.num_comments ?? 0), author: h.author,
       });
     }
   } else sourcesFailed.push("HackerNews");

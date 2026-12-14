@@ -55,7 +55,13 @@ export function getPgPool(): Pool | null {
   return cachedPool;
 }
 
+const initialized = new WeakMap<Pool, Promise<void>>();
 const PG_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS pea_ledger_snapshots (
+  id TEXT PRIMARY KEY, sqlite_gzip BYTEA NOT NULL, revision BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS crypto_sim_snapshots (
   id TEXT PRIMARY KEY,
   sqlite_gzip BYTEA NOT NULL,
@@ -64,6 +70,7 @@ CREATE TABLE IF NOT EXISTS crypto_sim_snapshots (
   open_positions INTEGER NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE crypto_sim_snapshots ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS crypto_cloud_cycles (
   id BIGSERIAL PRIMARY KEY,
@@ -100,10 +107,16 @@ CREATE TABLE IF NOT EXISTS crypto_cycle_lease (
   fence_token BIGINT NOT NULL DEFAULT 0
 );
 ALTER TABLE crypto_cycle_lease ADD COLUMN IF NOT EXISTS fence_token BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_crypto_cloud_cycles_identity ON crypto_cloud_cycles(local_cycle_id,run_at);
 `;
 
 export async function ensurePgTables(pool: Pool): Promise<void> {
-  await pool.query(PG_SCHEMA_SQL);
+  let pending = initialized.get(pool);
+  if (!pending) {
+    pending = pool.query(PG_SCHEMA_SQL).then(() => undefined).catch(error => { initialized.delete(pool); throw error; });
+    initialized.set(pool, pending);
+  }
+  await pending;
 }
 
 /**
@@ -138,7 +151,7 @@ export async function tryAcquireCloudCycleLease(
     }
     return { acquired: false };
   } catch {
-    return { acquired: true };
+    return { acquired: false };
   }
 }
 
@@ -146,17 +159,6 @@ export async function tryAcquireCloudCycleLease(
  * Bounded retention pruning before snapshotting so gzipped SQLite BYTEA stays fast on Vercel.
  */
 export function pruneCryptoRetention(db: Database.Database): void {
-  const rules: Array<{ table: string; keep: number }> = [
-    { table: "paper_equity_history", keep: 5000 },
-    { table: "paper_autopilot_logs", keep: 1000 },
-    { table: "crypto_news_items", keep: 1000 },
-    { table: "paper_ml_experiences", keep: 2500 },
-  ];
-  for (const r of rules) {
-    try {
-      db.prepare(`DELETE FROM ${r.table} WHERE id NOT IN (SELECT id FROM ${r.table} ORDER BY id DESC LIMIT ?)`).run(r.keep);
-    } catch {
-      // ignore if table absent
-    }
-  }
+  // Archive is authoritative. Query LIMITs bound training cost without deleting evidence.
+  void db;
 }

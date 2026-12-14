@@ -1,3 +1,4 @@
+import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb, withCryptoTransaction } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
@@ -6,7 +7,7 @@ import { SCIENCE_ENGINE_VERSION } from "@/lib/crypto/quant/science-engine";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
+async function GETHandler(req: Request) {
   try {
     const url = new URL(req.url);
     const assetKey = url.searchParams.get("assetKey") ?? "";
@@ -72,3 +73,5 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur analyse" }, { status: 500 });
   }
 }
+
+export const GET = withCryptoRoute(GETHandler, true);
