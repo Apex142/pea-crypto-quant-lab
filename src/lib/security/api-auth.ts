@@ -125,7 +125,7 @@ export function verifyMutationRequest(req: Request): { ok: boolean; status?: num
 export function verifyReadRequest(req: Request): { ok: boolean; status?: number; error?: string } {
   const secret = accessSecret();
   if (!secret) return isCloudProduction()
-    ? { ok: false, status: 503, error: "Configurer APP_API_SECRET pour ouvrir cette application privée." }
+    ? { ok: false, status: 503, error: "Configurer APP_API_SECRET pour ouvrir cette application privÃ©e." }
     : { ok: true };
   const bearer = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? req.headers.get("x-api-secret") ?? "";
   const cron = process.env.CRON_SECRET?.trim();

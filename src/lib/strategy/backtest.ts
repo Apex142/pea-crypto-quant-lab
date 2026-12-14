@@ -404,7 +404,6 @@ export function simulatePortfolio(bars: DailyBar[], opts: SimOptions): StrategyM
 
   const finalCapitalEur =
     cashEur + wpeaShares * bars[bars.length - 1].wpeaClose + levShares * (opts.mode === "LQQ_SHADOW" ? bars[bars.length - 1].lqqClose : bars[bars.length - 1].cl2Close);
-  const years = Math.max(0.5, bars.length / 252);
   // Time-weighted CAGR approximation from monthly returns
   const compounded = monthlyReturns.reduce((acc, r) => acc * (1 + r), 1);
   const cagr = monthlyReturns.length > 0 ? Math.pow(Math.max(0.01, compounded), 12 / monthlyReturns.length) - 1 : 0;

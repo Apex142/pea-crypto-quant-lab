@@ -58,10 +58,11 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
 
   const latestMetricsRef = useRef({ equity: 0, profit: 0 });
   latestMetricsRef.current = { equity: liveTotalEquityUsd, profit: profitUsd };
+  const hasPortfolio = Boolean(proj);
 
   // Record immediate point whenever equity changes AND honest 5-second heartbeat tick so chart stays alive
   useEffect(() => {
-    if (!proj || liveTotalEquityUsd <= 0) return;
+    if (!hasPortfolio || liveTotalEquityUsd <= 0) return;
     const pushPoint = (eq: number, pr: number) => {
       const t = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       setLiveChartTicks((prev) => {
@@ -77,7 +78,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
       }
     }, 5_000);
     return () => clearInterval(hb);
-  }, [Boolean(proj), liveTotalEquityUsd, profitUsd]);
+  }, [hasPortfolio, liveTotalEquityUsd, profitUsd]);
 
   useLivePositionAlerts({
     hasProj: Boolean(proj),

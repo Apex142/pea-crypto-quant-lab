@@ -88,14 +88,19 @@ export async function persistCryptoDbToCloud(db?: Database.Database, expectedFen
        equity_after_usd float8,profit_usd float8,profit_pct float8,mascot_line text,market_thesis text)
        WHERE NOT EXISTS (SELECT 1 FROM crypto_cloud_cycles c WHERE c.local_cycle_id=r.id AND c.run_at=r.run_at)`, [JSON.stringify(cycles)]);
     if (!context?.client) await client.query("COMMIT");
-    lastHydratedRevision = saved.rows[0].revision;
-    lastHydratedUpdatedAt = new Date(saved.rows[0].updated_at).toISOString();
-    lastCloudError = null;
+    const publishRevision = () => {
+      lastHydratedRevision = saved.rows[0].revision;
+      lastHydratedUpdatedAt = new Date(saved.rows[0].updated_at).toISOString();
+      lastCloudError = null;
+    };
+    if (context?.client) context.commit.push(publishRevision);
+    else publishRevision();
     return { synced: true, envKey: env.envKey };
   } catch (error) {
     if (!context?.client) await client.query("ROLLBACK").catch(() => undefined);
-    if (snapshot) fs.writeFileSync(`${getCryptoDbPath()}.recovery-${Date.now()}.gz`, snapshot);
     invalidateCryptoHydration();
+    try { if (snapshot) fs.writeFileSync(`${getCryptoDbPath()}.recovery-${Date.now()}.gz`, snapshot); }
+    catch { /* Operation recovery has an independent before-copy; never leave the cache valid. */ }
     lastCloudError = error instanceof Error ? error.message : "Persistance échouée";
     if (context?.client) throw new Error("Persistance cloud échouée ; copie locale de récupération conservée.");
     return { synced: false, envKey: env.envKey, error: "Persistance cloud échouée ; copie de récupération conservée." };

@@ -93,7 +93,7 @@ function ensureCryptoColumnUpgrades(db: Database.Database): void {
         | undefined
     )?.sql ?? "";
   if (ordSql && !ordSql.includes("SHORT")) {
-    throw new Error("Ancien schéma crypto détecté : migration conservant les données requise. Aucune table supprimée.");
+    throw new Error("Ancien schÃ©ma crypto dÃ©tectÃ© : migration conservant les donnÃ©es requise. Aucune table supprimÃ©e.");
   }
 }
 
