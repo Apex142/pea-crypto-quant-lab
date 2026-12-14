@@ -7,7 +7,7 @@ import { bootstrapValidationLcb, ValidationBlock } from "./validation-stats";
 import { predictWithParams, PRIOR_W, PRIOR_B } from "./features";
 
 /** Evaluate the same tuned/calibrated ensemble recipe later refitted for live use. */
-export function evaluatePromotionGate(samples: TrainingSample[], nowMs = Date.now()) {
+export function evaluatePromotionGate(samples: TrainingSample[], _nowMs = Date.now()) {
   const split = purgedTemporalSplit(samples, 0.7);
   let oosMetrics: OnlineMlOosMetrics = {
     oosSamples: 0, purgedCount: split.purgedCount, brierOos: null, brierPriorOos: null, brierSkillScore: null,
