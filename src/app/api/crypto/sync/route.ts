@@ -1,7 +1,7 @@
 import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { syncCryptoMacroAndOnChain, syncWatchlistMarketData } from "@/lib/crypto/providers/market";
 import { syncCryptoNewsFeeds } from "@/lib/crypto/news/feeds";
 import { verifyMutationRequest } from "@/lib/security/api-auth";
@@ -27,7 +27,6 @@ async function POSTHandler(req: Request) {
       syncCryptoMacroAndOnChain(db),
       syncCryptoNewsFeeds(db),
     ]);
-    await persistCryptoDbToCloud(db);
     return NextResponse.json({ market, macro, news, syncedAt: new Date().toISOString() });
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur synchro crypto" }, { status: 500 });

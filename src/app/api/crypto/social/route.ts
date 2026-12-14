@@ -1,7 +1,6 @@
 import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextRequest, NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import {
   loadCachedSocialMoodSnapshot,
   syncSocialMoodAndCrowdPositioning,
@@ -19,7 +18,6 @@ let lastForcedRefreshMs = 0;
  */
 async function GETHandler(req: NextRequest) {
   try {
-    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const wantRefresh = req.nextUrl.searchParams.get("refresh") === "1";
     const cached = loadCachedSocialMoodSnapshot(db);

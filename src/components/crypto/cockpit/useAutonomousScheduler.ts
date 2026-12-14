@@ -30,14 +30,16 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
   const onRefreshRef = useRef(onRefreshGlobal);
   onRefreshRef.current = onRefreshGlobal;
   const runCycleRef = useRef<(fresh?: boolean, enable?: boolean) => Promise<void>>(async () => {});
+  const refreshingLive = useRef(false);
 
   const fetchLive = useCallback(async (refresh = true) => {
+    if (busyRef.current || refreshingLive.current) return;
+    refreshingLive.current = true;
     try {
-      const [res, autoRes] = await Promise.all([
-        fetch(`/api/crypto/live?refresh=${refresh ? "1" : "0"}`, { cache: "no-store" }),
-        fetch("/api/crypto/autonomous", { cache: "no-store" }),
-      ]);
+      const res = await fetch(`/api/crypto/live?refresh=${refresh ? "1" : "0"}`, { cache: "no-store" });
       if (res.ok) setLive(await res.json());
+      if (busyRef.current) return;
+      const autoRes = await fetch("/api/crypto/autonomous", { cache: "no-store" });
       if (autoRes.ok) {
         const ad = await autoRes.json();
         setAiCycles(ad.cycles ?? []);
@@ -58,6 +60,8 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
       }
     } catch {
       // ignore transient network glitches
+    } finally {
+      refreshingLive.current = false;
     }
   }, []);
 

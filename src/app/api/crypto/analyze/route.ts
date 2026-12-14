@@ -1,7 +1,7 @@
 import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb, withCryptoTransaction } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { runFullCryptoAnalysis } from "@/lib/crypto/analysis";
 import { SCIENCE_ENGINE_VERSION } from "@/lib/crypto/quant/science-engine";
 
@@ -55,7 +55,6 @@ async function GETHandler(req: Request) {
           now
         );
       });
-      await persistCryptoDbToCloud(db);
     }
 
     // Trim heavy arrays for transport

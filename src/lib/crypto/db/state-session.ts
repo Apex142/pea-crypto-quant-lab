@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { NextResponse } from "next/server";
 import { withStateLock, getStateContext, StateBusyError, StateResponseError, assertStateResult } from "../../db/state-lock";
 import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud, invalidateCryptoHydration } from "./cloud-sync";
@@ -33,10 +34,21 @@ export async function withCryptoState<T>(action: () => Promise<T>, write = false
 
 export function withCryptoRoute<T extends Request>(handler: (req: T) => Promise<Response>, write = false) {
   return async (req: T): Promise<Response> => {
-    try { return await withCryptoState(() => handler(req), write); }
-    catch (error) {
-      if (error instanceof StateResponseError) return error.response;
-      return NextResponse.json({ error: error instanceof StateBusyError ? error.message : "État crypto indisponible, réessaie sans réinitialiser le portefeuille." }, { status: 503 });
+    for (let waitMs = 250; ; waitMs *= 2) {
+      try {
+        return await withCryptoState(() => handler(req), write);
+      } catch (error) {
+        if (error instanceof StateResponseError) return error.response;
+        if (error instanceof StateBusyError) {
+          // A polling request can wait for a short operation that already owns the lock.
+          if (req.method === "GET" && waitMs <= 2_000 && !req.signal.aborted) {
+            await delay(waitMs);
+            continue;
+          }
+          return NextResponse.json({ error: error.message }, { status: 503, headers: { "Retry-After": "3" } });
+        }
+        return NextResponse.json({ error: "État crypto indisponible, réessaie sans réinitialiser le portefeuille." }, { status: 503 });
+      }
     }
   };
 }

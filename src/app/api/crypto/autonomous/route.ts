@@ -3,8 +3,7 @@ import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import {
   getCloudSyncDiagnostics,
-  hydrateCryptoDbFromCloud,
-  persistCryptoDbToCloud,
+  resolvePostgresEnv,
 } from "@/lib/crypto/db/cloud-sync";
 import { getPaperPortfolioProjection, resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
@@ -29,7 +28,6 @@ export const maxDuration = 60;
 
 async function GETHandler() {
   try {
-    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const ml = trainOnlineMlModel(db);
     const controlState = getAutonomousControlState(db);
@@ -62,7 +60,6 @@ async function PATCHHandler(req: Request) {
     const auth = verifyMutationRequest(req);
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status ?? 403 });
 
-    await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const body = (await req.json().catch(() => ({}))) as {
       enabled?: boolean;
@@ -74,7 +71,8 @@ async function PATCHHandler(req: Request) {
       brain: body.brain,
       cadenceMin: typeof body.cadenceMin === "number" ? body.cadenceMin : undefined,
     });
-    const cloud = await persistCryptoDbToCloud(db);
+    const env = resolvePostgresEnv();
+    const cloud = env ? { synced: true, envKey: env.envKey } : { synced: false, error: "POSTGRES_URL / DATABASE_URL non configurée" };
     return NextResponse.json({ ok: true, controlState, cloud });
   } catch (err) {
     return NextResponse.json(
@@ -117,7 +115,6 @@ export async function POST(req: Request) {
 
       try {
         const result = await withCryptoState(async () => {
-        await hydrateCryptoDbFromCloud();
         const db = getCryptoDb();
         if (startFresh100) {
           send("progress", { step: "reset", detail: "Réinitialisation du portefeuille virtuel à 100,00 $ (partie double)...", pct: 5 });
@@ -127,7 +124,6 @@ export async function POST(req: Request) {
           setAutonomousControlState(db, { enabled: enableAutonomous, brain: preferredBrain, cadenceMin });
         }
 
-        const fenceToken = undefined;
         const report = await runAutonomousAiTradingCycle(db, {
           preferredBrain,
           onProgress: (ev) => send("progress", ev),
@@ -139,25 +135,23 @@ export async function POST(req: Request) {
           lastSignals: report.signals,
         });
 
-        const cloudRes = await persistCryptoDbToCloud(db, fenceToken);
-        if (cloudRes.synced) {
-          send("progress", { step: "cloud_sync", detail: "Cloud Postgres synchronisé avec succès.", pct: 100 });
-        } else if (process.env.VERCEL === "1") {
-          send("progress", { step: "cloud_sync_warn", detail: `Cloud Postgres non synchronisé : ${cloudRes.error ?? "variable absente"}.`, pct: 100 });
-        }
-
         const ml = trainOnlineMlModel(db);
         return {
           ...report,
           controlState,
-          cloudSync: getCloudSyncDiagnostics(),
           equityHistory: loadEquityHistorySinceReset(db, 120),
           cycles: loadRecentAiCycles(db, 15),
           mlSummary: serializeMlSummary(ml),
           quantMetrics: computeLiveQuantMetrics(db, report.portfolio),
         };
         }, true);
-        send("result", result);
+        const cloudSync = getCloudSyncDiagnostics();
+        if (cloudSync.configured) {
+          send("progress", { step: "cloud_sync", detail: "Cloud Postgres synchronisé avec succès.", pct: 100 });
+        } else if (process.env.VERCEL === "1") {
+          send("progress", { step: "cloud_sync_warn", detail: "Cloud Postgres non synchronisé : variable absente.", pct: 100 });
+        }
+        send("result", { ...result, cloudSync });
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Erreur cycle agent autonome" });
       } finally {

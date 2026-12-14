@@ -59,7 +59,6 @@ export function LiveSocialMoodBar() {
   }
 
   useEffect(() => { load(false); }, []);
-
   const badge = MOOD_STYLE[snap?.summary.moodLabel ?? "NEUTRE"] ?? MOOD_STYLE.NEUTRE;
   const allPosts = snap?.topSocialHeadlines ?? [];
   const filteredPosts = allPosts.filter((p) => {

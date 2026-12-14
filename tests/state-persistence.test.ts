@@ -147,8 +147,39 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
     expect(fs.readdirSync(state.directory).some((file) => file.endsWith(".before.gz"))).toBe(false);
   });
 
+  it("persists an autonomous cycle once and reports cloud success only after commit", async () => {
+    vi.doMock("../src/lib/crypto/ai/autonomous-agent", async () => {
+      const { getPaperPortfolioProjection } = await import("../src/lib/crypto/execution/paper-engine");
+      return {
+        runAutonomousAiTradingCycle: async (db: Database.Database) => ({
+          portfolio: getPaperPortfolioProjection(db), signals: [],
+        }),
+      };
+    });
+    try {
+      const { POST } = await import("../src/app/api/crypto/autonomous/route");
+      const run = () => POST(new Request("https://example.test/api/crypto/autonomous", {
+        method: "POST", body: JSON.stringify({ preferredBrain: "QUANT" }),
+      }));
+      const response = await (await run()).text();
+      expect(response).toContain("event: result");
+      expect(response).toContain('"step":"cloud_sync"');
+      expect(state.remote.crypto.revision).toBe("2");
+      expect(state.sql.filter((sql) => sql.includes("INSERT INTO crypto_sim_snapshots"))).toHaveLength(1);
+
+      state.failCommit = true;
+      const failed = await (await run()).text();
+      expect(failed).toContain("event: error");
+      expect(failed).not.toContain('"step":"cloud_sync"');
+      expect(failed).not.toContain("event: result");
+      expect(state.remote.crypto.revision).toBe("2");
+    } finally {
+      vi.doUnmock("../src/lib/crypto/ai/autonomous-agent");
+    }
+  });
+
   it("rejects concurrent access and never hydrates a DB while its first writer runs", async () => {
-    const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
+    const { withCryptoRoute, withCryptoState } = await import("../src/lib/crypto/db/state-session");
     let enter!: () => void; let release!: () => void;
     const entered = new Promise<void>((resolve) => { enter = resolve; });
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -156,9 +187,12 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
     await entered;
     const selectsBefore = state.sql.filter((sql) => sql.startsWith("SELECT revision")).length;
     await expect(withCryptoState(async () => "racing read")).rejects.toThrow("déjà en cours");
+    const read = withCryptoRoute(async () => Response.json({ marker: await cryptoMarker() }));
+    const pending = read(new Request("https://example.test/api/crypto/autonomous"));
     expect(state.sql.filter((sql) => sql.startsWith("SELECT revision"))).toHaveLength(selectsBefore);
     release(); await first;
     expect(remoteMarker("crypto")).toBe("changed");
+    expect(await (await pending).json()).toEqual({ marker: "changed" });
   });
 
   it("does not run actions or create replacement state when cloud hydration fails", async () => {

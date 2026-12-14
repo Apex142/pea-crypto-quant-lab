@@ -2,7 +2,7 @@ import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCryptoDb, withCryptoTransaction } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import {
   fetchCryptoDailyBars,
   syncCryptoDerivatives,
@@ -45,7 +45,6 @@ async function POSTHandler(req: Request) {
       withCryptoTransaction(db, () => {
         db.prepare("DELETE FROM crypto_watchlist WHERE asset_key = ?").run(assetKey);
       });
-      await persistCryptoDbToCloud(db);
       return NextResponse.json({ ok: true });
     }
 
@@ -60,7 +59,6 @@ async function POSTHandler(req: Request) {
     });
     const inserted = upsertCryptoBars(db, item.assetKey, "1d", bars);
     await syncCryptoDerivatives(db, item.assetKey, item.binanceSymbol);
-    await persistCryptoDbToCloud(db);
     return NextResponse.json({ ok: true, barsInserted: inserted, source: bars[0]?.source ?? null });
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur watchlist" }, { status: 400 });

@@ -2,7 +2,7 @@ import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { executePaperOrder, resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
 import { buildScienceSnapshot, getAssetRow } from "@/lib/crypto/analysis";
 import { getCryptoBars } from "@/lib/crypto/providers/market";
@@ -38,7 +38,6 @@ async function POSTHandler(req: Request) {
     if (body?.action === "reset") {
       const { capitalUsd } = ResetSchema.parse(body);
       resetPaperPortfolio(db, capitalUsd);
-      await persistCryptoDbToCloud(db);
       return NextResponse.json({ ok: true, message: `Portefeuille virtuel réinitialisé à ${capitalUsd} $.` });
     }
 
@@ -74,7 +73,6 @@ async function POSTHandler(req: Request) {
       riskProfile: o.riskProfile,
       rationale: o.rationale,
     });
-    await persistCryptoDbToCloud(db);
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
     const msg =

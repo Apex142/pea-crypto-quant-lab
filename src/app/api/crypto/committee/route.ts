@@ -1,7 +1,7 @@
 import { withCryptoState } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { buildScienceSnapshot } from "@/lib/crypto/analysis";
 import { runCryptoCodexCommittee } from "@/lib/crypto/ai/crypto-committee";
 import { verifyMutationRequest } from "@/lib/security/api-auth";
@@ -77,7 +77,6 @@ export async function POST(req: Request) {
           },
           (p) => send("progress", p)
         );
-        await persistCryptoDbToCloud(db);
         return result;
         }, true);
         send("result", output);
