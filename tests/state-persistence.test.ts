@@ -1,0 +1,211 @@
+import Database from "better-sqlite3";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  cloud: true, failCommit: false, failHydrate: false, failSave: false, locked: true,
+  directory: "", cryptoPath: "", peaPath: "", crypto: null as any, pea: null as any,
+  openCrypto: null as any, remote: {} as Record<string, any>, draft: {} as Record<string, any>,
+  sql: [] as string[], release: vi.fn(),
+}));
+
+async function query(sql: string, args: any[] = []) {
+  state.sql.push(sql);
+  if (sql === "BEGIN") { state.draft = { ...state.remote }; return { rows: [] }; }
+  if (sql === "COMMIT") {
+    if (state.failCommit) throw new Error("COMMIT unavailable");
+    state.remote = { ...state.draft }; return { rows: [] };
+  }
+  if (sql === "ROLLBACK") { state.draft = {}; return { rows: [] }; }
+  if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked: state.locked }] };
+  const kind = sql.includes("pea_ledger_snapshots") ? "pea" : "crypto";
+  if (sql.startsWith("SELECT revision")) {
+    if (state.failHydrate) throw new Error("remote unavailable");
+    const row = state.draft[kind] ?? state.remote[kind];
+    return { rows: row ? [row] : [] };
+  }
+  if (sql.includes("INSERT INTO crypto_sim_snapshots") || sql.includes("INSERT INTO pea_ledger_snapshots")) {
+    if (state.failSave) throw new Error("snapshot refused");
+    const previous = state.draft[kind] ?? state.remote[kind];
+    const expected = String(args[kind === "crypto" ? 4 : 1]);
+    if (previous && String(previous.revision) !== expected) return { rows: [] };
+    const saved = { revision: String(Number(previous?.revision ?? 0) + 1), updated_at: new Date(), sqlite_gzip: args[0] };
+    state.draft[kind] = saved;
+    return { rows: [saved] };
+  }
+  return { rows: [] };
+}
+
+vi.mock("../src/lib/crypto/db/pg-pool", () => ({
+  getPgPool: () => state.cloud ? { query, connect: async () => ({ query, release: state.release }) } : null,
+  ensurePgTables: async () => undefined,
+  resolvePostgresEnv: () => state.cloud ? { envKey: "DATABASE_URL", url: "postgresql://test.invalid/db" } : null,
+  getPostgresUrl: () => null,
+  isCloudPostgresConfigured: () => state.cloud,
+}));
+vi.mock("../src/lib/crypto/db/client", async (original) => ({
+  ...await original<typeof import("../src/lib/crypto/db/client")>(),
+  getCryptoDbPath: () => state.cryptoPath,
+  getCryptoDb: () => state.crypto ??= state.openCrypto(state.cryptoPath),
+  resetCachedCryptoDbConnection: () => { state.crypto?.close(); state.crypto = null; },
+}));
+vi.mock("../src/lib/db/client", () => ({
+  getDefaultDbPath: () => state.peaPath,
+  getDb: () => state.pea ??= new Database(state.peaPath),
+  resetCachedDbConnection: () => { state.pea?.close(); state.pea = null; },
+}));
+
+beforeEach(async () => {
+  vi.resetModules();
+  vi.stubEnv("VERCEL", ""); vi.stubEnv("AWS_LAMBDA_FUNCTION_NAME", "");
+  Object.assign(state, { cloud: true, failCommit: false, failHydrate: false, failSave: false, locked: true,
+    remote: {}, draft: {}, sql: [], crypto: null, pea: null });
+  state.release.mockClear();
+  state.directory = fs.mkdtempSync(path.join(os.tmpdir(), "quant-state-test-"));
+  state.cryptoPath = path.join(state.directory, "crypto.db");
+  state.peaPath = path.join(state.directory, "pea.db");
+  const crypto = await vi.importActual<typeof import("../src/lib/crypto/db/client")>("../src/lib/crypto/db/client");
+  state.openCrypto = crypto.openCryptoDatabase;
+  state.crypto = state.openCrypto(state.cryptoPath);
+  state.crypto.prepare("INSERT INTO crypto_config (key,value,updated_at) VALUES ('test_marker','original',?)").run(new Date().toISOString());
+  state.pea = new Database(state.peaPath);
+  state.pea.exec("CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('original')");
+  const { compressedDatabase } = await import("../src/lib/db/snapshot-files");
+  state.remote = {
+    crypto: { revision: "1", updated_at: new Date(), sqlite_gzip: await compressedDatabase(state.crypto) },
+    pea: { revision: "1", updated_at: new Date(), sqlite_gzip: await compressedDatabase(state.pea) },
+  };
+});
+
+afterEach(() => {
+  if (state.crypto?.open) state.crypto.close();
+  if (state.pea?.open) state.pea.close();
+  state.crypto = null; state.pea = null;
+  if (state.directory && path.resolve(state.directory).startsWith(path.resolve(os.tmpdir()) + path.sep)) {
+    fs.rmSync(state.directory, { recursive: true, force: true });
+  }
+  vi.unstubAllEnvs();
+});
+
+async function cryptoMarker() {
+  const { getCryptoDb } = await import("../src/lib/crypto/db/client");
+  return (getCryptoDb().prepare("SELECT value FROM crypto_config WHERE key='test_marker'").get() as any).value;
+}
+function remoteMarker(kind: "crypto" | "pea") {
+  const file = path.join(state.directory, `${kind}-inspection.db`);
+  fs.writeFileSync(file, zlib.gunzipSync(state.remote[kind].sqlite_gzip));
+  const db = new Database(file, { readonly: true });
+  try { return (db.prepare(kind === "crypto" ? "SELECT value FROM crypto_config WHERE key='test_marker'" : "SELECT value FROM marker").get() as any).value; }
+  finally { db.close(); }
+}
+async function changeCrypto(value = "changed") {
+  const { getCryptoDb } = await import("../src/lib/crypto/db/client");
+  getCryptoDb().prepare("UPDATE crypto_config SET value=? WHERE key='test_marker'").run(value);
+}
+const request = () => new Request("https://example.test/api/state", { method: "POST" });
+
+describe("Serialized SQLite/Postgres persistence without partial confirmations", () => {
+  it("rolls back a handler's error Response and returns its original status/body", async () => {
+    const { withCryptoRoute } = await import("../src/lib/crypto/db/state-session");
+    const route = withCryptoRoute(async () => { await changeCrypto(); return Response.json({ error: "invalid order" }, { status: 400 }); }, true);
+    const response = await route(request());
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid order" });
+    expect(await cryptoMarker()).toBe("original");
+    expect(remoteMarker("crypto")).toBe("original");
+    expect(state.sql).toContain("ROLLBACK");
+    expect(state.sql.filter((sql) => sql.includes("INSERT INTO crypto_sim_snapshots"))).toHaveLength(0);
+    expect(fs.readdirSync(state.directory).some((file) => file.endsWith(".before.gz"))).toBe(true);
+  });
+
+  it("restores local SQLite after a failed cloud COMMIT and invalidates the revision cache", async () => {
+    const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
+    state.failCommit = true;
+    await expect(withCryptoState(async () => { await changeCrypto(); return "ok"; }, true)).rejects.toThrow("COMMIT");
+    expect(await cryptoMarker()).toBe("original");
+    expect(remoteMarker("crypto")).toBe("original");
+    expect(state.remote.crypto.revision).toBe("1");
+    state.failCommit = false;
+    await withCryptoState(async () => { await changeCrypto("retry"); }, true);
+    expect(remoteMarker("crypto")).toBe("retry");
+    expect(state.remote.crypto.revision).toBe("2");
+  });
+
+  it("upgrades a nested writer, captures once and saves once only after the whole action", async () => {
+    const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
+    await withCryptoState(async () => {
+      await withCryptoState(async () => changeCrypto("first"), true);
+      await changeCrypto("last");
+      expect(state.sql.some((sql) => sql.includes("INSERT INTO crypto_sim_snapshots"))).toBe(false);
+    });
+    expect(remoteMarker("crypto")).toBe("last");
+    expect(state.sql.filter((sql) => sql.includes("INSERT INTO crypto_sim_snapshots"))).toHaveLength(1);
+    expect(state.sql.filter((sql) => sql === "COMMIT")).toHaveLength(1);
+    expect(fs.readdirSync(state.directory).some((file) => file.endsWith(".before.gz"))).toBe(false);
+  });
+
+  it("rejects concurrent access and never hydrates a DB while its first writer runs", async () => {
+    const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
+    let enter!: () => void; let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const first = withCryptoState(async () => { enter(); await held; await changeCrypto(); }, true);
+    await entered;
+    const selectsBefore = state.sql.filter((sql) => sql.startsWith("SELECT revision")).length;
+    await expect(withCryptoState(async () => "racing read")).rejects.toThrow("déjà en cours");
+    expect(state.sql.filter((sql) => sql.startsWith("SELECT revision"))).toHaveLength(selectsBefore);
+    release(); await first;
+    expect(remoteMarker("crypto")).toBe("changed");
+  });
+
+  it("does not run actions or create replacement state when cloud hydration fails", async () => {
+    const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
+    state.failHydrate = true;
+    const action = vi.fn();
+    await expect(withCryptoState(action, true)).rejects.toThrow("opération annulée");
+    expect(action).not.toHaveBeenCalled();
+    expect(remoteMarker("crypto")).toBe("original");
+  });
+
+  it("restores local-only writes too when the handler returns a failure", async () => {
+    const { withCryptoRoute } = await import("../src/lib/crypto/db/state-session");
+    state.cloud = false;
+    const route = withCryptoRoute(async () => { await changeCrypto(); return new Response("failed", { status: 422 }); }, true);
+    expect((await route(request())).status).toBe(422);
+    expect(await cryptoMarker()).toBe("original");
+    expect(state.sql).toHaveLength(0);
+  });
+
+  it("restores PEA writes on HTTP error and on failed COMMIT", async () => {
+    const { withPeaRoute, withPeaState } = await import("../src/lib/db/pea-state");
+    const { getDb } = await import("../src/lib/db/client");
+    const route = withPeaRoute(async () => {
+      getDb().prepare("UPDATE marker SET value='bad deposit'").run();
+      return Response.json({ error: "bad plan" }, { status: 400 });
+    }, true);
+    expect((await route(request())).status).toBe(400);
+    expect((getDb().prepare("SELECT value FROM marker").get() as any).value).toBe("original");
+    state.failCommit = true;
+    await expect(withPeaState(async () => { getDb().prepare("UPDATE marker SET value='failed commit'").run(); }, true)).rejects.toThrow("COMMIT");
+    expect((getDb().prepare("SELECT value FROM marker").get() as any).value).toBe("original");
+    expect(remoteMarker("pea")).toBe("original");
+  });
+
+  it("never rewinds committed data because a post-commit cleanup failed", async () => {
+    const { withStateLock, getStateContext } = await import("../src/lib/db/state-lock");
+    const restored = vi.fn();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const result = await withStateLock("crypto", async () => {
+      getStateContext("crypto")!.commit.push(() => { throw new Error("cleanup failed"); });
+      getStateContext("crypto")!.rollback.push(restored);
+      return "committed";
+    });
+    expect(result).toBe("committed");
+    expect(restored).not.toHaveBeenCalled();
+    expect(state.sql).not.toContain("ROLLBACK");
+    errorLog.mockRestore();
+  });
+});
