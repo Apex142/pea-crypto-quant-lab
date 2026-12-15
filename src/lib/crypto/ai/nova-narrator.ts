@@ -65,7 +65,7 @@ export function buildPostExecutionNovaSummary(params: {
     parts.push(`Sur ${universeScannedCount} cryptos scannées (${deepScannedCount} en détail), j'ai voulu ${targets}.`);
   } else if (portfolio.positions.length > 0) {
     const held = portfolio.positions.map((p) => p.symbol).join(", ");
-    parts.push(`Sur ${universeScannedCount} cryptos scannées, j'ai choisi de garder ${held} sans forcer de nouvel achat.`);
+    parts.push(`J'ai vérifié ${universeScannedCount} cotations et analysé ${deepScannedCount} cryptos en détail. Je garde ${held}.`);
   } else {
     parts.push(`Sur ${universeScannedCount} cryptos scannées (${deepScannedCount} en détail), aucun signal assez propre : je garde le cash au chaud.`);
   }
@@ -81,7 +81,7 @@ export function buildPostExecutionNovaSummary(params: {
   } else if (ordersExecuted === 0 && wantedTrades.length > 0) {
     parts.push(`ℹ️ Aucun ordre exécuté : la proposition n'a pas franchi tous les contrôles d'exécution. Consulte le journal des décisions.`);
   } else {
-    parts.push(`✅ Discipline tenue : 0 frais inutiles dépensés sur ce cycle.`);
+    parts.push("Aucun ordre proposé sur ce cycle.");
   }
 
   // 3) What went wrong / watchpoint (losing position, shock, social crowd mood, or learned mistake)
@@ -100,7 +100,7 @@ export function buildPostExecutionNovaSummary(params: {
       parts.push(`🗣️ Réseaux en euphorie FOMO : je réduis les tailles pour ne pas acheter un sommet.`);
     } else if (socialMoodLabel === "PANIQUE_EXTREME") {
       parts.push(`🗣️ Panique sur les réseaux : je reste discipliné et guette les rebonds propres.`);
-    } else if (mlModel && mlModel.recentMistakes.length > 0 && portfolio.totalEquityUsd < portfolio.initialVirtualEquityUsd) {
+    } else if (mlModel?.promotionStatus === "ACTIVE" && mlModel.recentMistakes.length > 0 && portfolio.totalEquityUsd < portfolio.initialVirtualEquityUsd) {
       const diffPct = (((portfolio.totalEquityUsd - portfolio.initialVirtualEquityUsd) / portfolio.initialVirtualEquityUsd) * 100).toFixed(1);
       parts.push(`🧠 Leçon active : capital à ${portfolio.totalEquityUsd.toFixed(2)} $ (${diffPct} %), j'évite les anciennes erreurs mémorisées par le ML.`);
     }

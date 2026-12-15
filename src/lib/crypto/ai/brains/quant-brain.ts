@@ -89,12 +89,14 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
   const longBleeding = isLongArmBleeding(mlModel);
   const longWinning = isLongArmWinning(mlModel);
   const decisions = buildPositionDecisions(params, shortBleeding);
-  const banditArm = mlModel?.bandit?.recommendedArm ?? "MOMENTUM_LONG";
+  const banditArm = mlModel?.bandit?.arms.length ? mlModel.bandit.recommendedArm : null;
+  const engine = banditArm ? `Quant + Bandit (${banditArm})` : "Règles quantitatives";
   const isQuietRange = dispersionPct < 2.2 && regime === "ATTACK_MODERATE";
   const minLongScore = isQuietRange ? (longWinning && btcChange24hPct >= 2.0 ? 50 : 54) : 58;
 
-  if (portfolio.positions.length < 5) {
-    const slots = 5 - portfolio.positions.length;
+  const plannedClosures = decisions.filter((d) => d.action === "SELL" || d.action === "COVER").length;
+  const slots = 5 - portfolio.positions.length + plannedClosures;
+  if (slots > 0) {
     if (regime !== "DEFENSIVE_CASH") {
       const buys = signals
         .filter((s) => {
@@ -115,16 +117,16 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
           symbol: b.symbol,
           allocation_pct: alloc,
           conviction_0_100: Math.min(92, Math.max(60, b.explosiveScore)),
-          hypothesis: `${b.symbol} valide un setup LONG (${isQuietRange ? "VWAP/momentum" : "cassure 4h"}, score ${b.explosiveScore}/100, Bandit ${banditArm}).`,
+          hypothesis: `${b.symbol} valide un signal LONG (${isQuietRange ? "VWAP/momentum" : "cassure 4h"}, score ${b.explosiveScore}/100).`,
           if_confirmed: "Montée du Chandelier Stop 4h puis breakeven automatique à +1.6R.",
           invalidation: `Stop suiveur 4h à ${b.chandelierStop4h.toPrecision(5)} $.`,
           quant_reason: b.reason,
-          news_factor: `Moteur quantitatif + Bandit (${banditArm}).`,
+          news_factor: engine,
         });
       }
     }
 
-    const remainingSlots = 5 - portfolio.positions.length - decisions.filter((d) => d.action === "BUY").length;
+    const remainingSlots = slots - decisions.filter((d) => d.action === "BUY").length;
     // Anti-repeat-mistake gate: NEVER open new SHORTs into a >= +2.2% BTC rally, and tighten heavily if BREAKDOWN_SHORT is bleeding
     if (remainingSlots > 0 && btcChange24hPct < 2.2) {
       const shorts = signals
@@ -145,11 +147,11 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
           symbol: sh.symbol,
           allocation_pct: alloc,
           conviction_0_100: Math.min(90, Math.max(60, sh.shortScore)),
-          hypothesis: `${sh.symbol} sous EMA50 4h & VWAP 15m (score short ${sh.shortScore}/100, Bandit ${banditArm}).`,
+          hypothesis: `${sh.symbol} sous EMA50 4h et VWAP 15m (score short ${sh.shortScore}/100).`,
           if_confirmed: "Descente du stop court vers breakeven à +10 %, puis verrouillage +12 % à +20 %.",
           invalidation: `Stop court 4h à ${sh.chandelierShortStop4h.toPrecision(5)} $ ou rebond > VWAP 15m.`,
           quant_reason: sh.reason,
-          news_factor: `Moteur quantitatif SHORT 1× + Bandit (${banditArm}).`,
+          news_factor: engine,
         });
       }
     }
@@ -164,15 +166,17 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
     ? `Tendance baissière confirmée : j'ouvre un SHORT 1× sur ${firstShort.symbol} (${firstShort.allocation_pct} %) avec garde anti-squeeze !`
     : firstSell
     ? `Je clôture ${firstSell.symbol} immédiatement (protection anti-squeeze / capital).`
-    : `Marché calme (dispersion ${dispersionPct.toFixed(1)} %), bras ${banditArm} actif${shortBleeding ? " (SHORTS bridés par Bandit)" : ""}.`;
+    : `Aucune entrée proposée dans le régime ${regime}.`;
 
   return {
     mascot_one_liner: oneLiner,
-    market_thesis: `Régime ${regime} (BTC ${btcChange24hPct >= 0 ? "+" : ""}${btcChange24hPct.toFixed(1)} %/24h, dispersion ${dispersionPct.toFixed(1)} %, bras Bandit ${banditArm}${shortBleeding ? ", garde anti-BAD_SHORT active" : ""}).`,
-    sector_rotation_view: "Sélection des leaders 15m/1h/4h filtrés par RVOL, VWAP, EMA50 4h, Bandit UCB1 et Online ML.",
+    market_thesis: `Régime ${regime} (BTC ${btcChange24hPct >= 0 ? "+" : ""}${btcChange24hPct.toFixed(1)} %/24h, dispersion ${dispersionPct.toFixed(1)} %).`,
+    sector_rotation_view: "Signaux 15 min, 1 h et 4 h filtrés par le volume, la VWAP et la tendance.",
     self_critique: shortBleeding
       ? "Auto-correction active : bras BREAKDOWN_SHORT déficitaire → nouveaux shorts strictement filtrés et couverture anti-squeeze accélérée."
-      : "Mode quantitatif adaptatif actif (Online ML + Bandit contextuel + stops mécaniques).",
+      : mlModel?.promotionStatus === "ACTIVE"
+        ? "Le modèle validé contribue au classement et aux contrôles d’entrée."
+        : "Les règles quantitatives pilotent ce cycle. Le modèle apprend en observation.",
     regime_assessment: regime,
     decisions,
   };

@@ -10,7 +10,9 @@ export function buildTrainingSamples(evalRows: EvaluatedExperienceRow[], nowMs =
   const samples: TrainingSample[] = [];
   for (const r of evalRows) {
     try {
-      const feat = JSON.parse(r.features_json) as MlFeatureVector & { _labelEligible?: boolean };
+      const feat = JSON.parse(r.features_json) as MlFeatureVector & {
+        _labelEligible?: boolean; _replayResult?: { long: number | null; short: number | null };
+      };
       if (feat._labelEligible === false || !Number.isFinite(r.realized_return_pct)) continue;
       const tsMs = new Date(r.created_at).getTime();
       const safeTs = Number.isFinite(tsMs) ? tsMs : nowMs;
@@ -25,6 +27,7 @@ export function buildTrainingSamples(evalRows: EvaluatedExperienceRow[], nowMs =
         tsMs: safeTs,
         evaluatedAtMs: safeEvalMs,
         weight: Math.max(0.05, Math.exp((-Math.LN2 * ageDays) / HALF_LIFE_DAYS)),
+        replayNetPct: feat._replayResult,
       });
     } catch { /* skip malformed */ }
   }

@@ -5,7 +5,7 @@ import { DualExpertEnsemble, fitHedgeEnsembleAndDrift } from "./hedge-drift";
 import { fitHuberReturnHead } from "./return-head";
 import { purgedTemporalSplit } from "./temporal-split";
 
-export const CANDIDATE_RECIPE_VERSION = "Purged-Hedge-Return-v6";
+export const CANDIDATE_RECIPE_VERSION = "Purged-Hedge-Return-v7";
 const TEMPERATURES = [1, 1.15, 1.3, 1.5, 1.75, 2, 2.35, 2.75, 3.2];
 
 function fitExperts(samples: TrainingSample[], meta: MetaTunedHyperparams, nowMs: number) {

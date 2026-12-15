@@ -35,6 +35,12 @@ export function evaluatePromotionGate(samples: TrainingSample[], _nowMs = Date.n
       const confidence = Math.max(p.pLong, p.pShort);
       const prediction = predictExpectedReturnFromHead(s.x, candidate.returnHead, side);
       if (confidence <= p.pFlat || prediction.lowerBoundNetPct <= 0) return 0;
+      if (s.replayNetPct) {
+        const net = side === "LONG" ? s.replayNetPct.long : s.replayNetPct.short;
+        if (net === null || !Number.isFinite(net)) return 0;
+        economicTradeSamples++;
+        return net;
+      }
       economicTradeSamples++;
       return (side === "SHORT" ? -s.realizedReturnPct : s.realizedReturnPct) - DIRECTIONAL_HURDLE_PCT;
     };

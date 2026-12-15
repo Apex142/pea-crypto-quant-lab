@@ -27,7 +27,7 @@ async function POSTHandler(req: Request) {
     await hydrateCryptoDbFromCloud();
     const db = getCryptoDb();
     const proj = getPaperPortfolioProjection(db);
-    const ml = trainOnlineMlModel(db);
+    const ml = trainOnlineMlModel(db, { replayedOnly: true });
     const lastCycle = db
       .prepare("SELECT run_at, brain_used, regime, market_thesis, mascot_line, orders_executed FROM paper_ai_agent_cycles ORDER BY id DESC LIMIT 1")
       .get() as Record<string, unknown> | undefined;

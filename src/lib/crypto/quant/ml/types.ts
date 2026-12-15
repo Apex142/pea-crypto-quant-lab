@@ -117,6 +117,7 @@ export interface OnlineMlModelSummary {
   promotionStatus: "SHADOW" | "ACTIVE";
   promotionReason: string;
   trainedSamples: number;
+  replayProgress?: { replayed: number; pending: number; expired: number };
   totalRecorded: number;
   liveAccuracyPct: number | null;
   mistakesCount: number;
@@ -160,6 +161,7 @@ export interface TrainingSample {
   tsMs: number;
   evaluatedAtMs: number;
   weight: number;
+  replayNetPct?: { long: number | null; short: number | null };
 }
 
 export const ML_FEATURE_KEYS = [

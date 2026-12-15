@@ -6,6 +6,7 @@ import {
   RegimeBanditSummary,
 } from "./types";
 import { EvaluatedExperienceRow } from "./experience-repo";
+import type { MarketReplayPlan } from "./opportunity-replay";
 
 const BANDIT_HALF_LIFE_HOURS = 48;
 const DOWNSIDE_RISK_AVERSION = 0.25; // Quadratic Sortino penalty on negative net returns
@@ -65,18 +66,32 @@ export function computeRegimeBandit(evalRows: EvaluatedExperienceRow[]): RegimeB
   let totalDiscountedPulls = 0;
 
   for (const row of evalRows) {
-    let feat: Partial<MlFeatureVector> = {};
+    let feat: Partial<MlFeatureVector> & {
+      _replayPlan?: MarketReplayPlan;
+      _replayResult?: { long: number | null; short: number | null };
+    } = {};
     try {
-      feat = JSON.parse(row.features_json) as Partial<MlFeatureVector>;
+      feat = JSON.parse(row.features_json);
     } catch {
       // ignore malformed JSON
     }
-    const { arm, shadowScale } = classifyArm(row, feat);
+    const replay = feat._replayResult;
+    if (replay && ["SELL", "COVER", "HOLD"].includes(row.decision_action)) continue;
+    const blockedSide = replay && feat._replayPlan?.blockReason && row.decision_action === "SKIP"
+      ? feat._replayPlan.intendedAction : null;
+    const result = blockedSide === "BUY" || blockedSide === "SHORT"
+      ? { arm: classifyArm({ ...row, decision_action: blockedSide }, feat).arm, shadowScale: 0.5 }
+      : classifyArm(row, feat);
+    const { arm, shadowScale } = result;
     const tsMs = new Date(row.created_at).getTime();
     const ageHours = Math.max(0, (nowMs - (Number.isFinite(tsMs) ? tsMs : nowMs)) / 3_600_000);
     const w = Math.max(0.05, Math.exp((-Math.LN2 * ageHours) / BANDIT_HALF_LIFE_HOURS)) * shadowScale;
-    const { netRet, utility } = computeEconomicReward(arm, row.realized_return_pct);
-    const isWin = arm === "DEFENSIVE_CASH" ? (Math.abs(row.realized_return_pct) <= DIRECTIONAL_HURDLE_PCT ? 1 : 0) : netRet > 0 ? 1 : 0;
+    const replayReturn = replay ? arm === "DEFENSIVE_CASH" ? 0 : arm === "BREAKDOWN_SHORT" ? replay.short : replay.long : undefined;
+    if (replayReturn === null) continue;
+    const { netRet, utility } = replayReturn === undefined ? computeEconomicReward(arm, row.realized_return_pct)
+      : { netRet: replayReturn, utility: replayReturn - DOWNSIDE_RISK_AVERSION * Math.min(0, replayReturn) ** 2 };
+    const isWin = arm === "DEFENSIVE_CASH" && !replay
+      ? Number(Math.abs(row.realized_return_pct) <= DIRECTIONAL_HURDLE_PCT) : Number(netRet > 0);
 
     const st = acc.get(arm)!;
     st.pulls += 1;

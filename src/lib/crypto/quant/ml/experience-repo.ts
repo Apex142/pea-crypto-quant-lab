@@ -36,7 +36,7 @@ export function recordMlExperience(
     ...(params.positionDirection ? { _positionDirection: params.positionDirection } : {}),
   };
   const ts = params.createdAt ?? new Date().toISOString();
-  withCryptoTransaction(db, () => {
+  const insert = () => {
     db.prepare(
       `INSERT INTO paper_ml_experiences
        (asset_key, symbol, decision_action, brain_used, entry_price_usd, features_json, predicted_prob, created_at)
@@ -51,7 +51,9 @@ export function recordMlExperience(
       Number(clip(safeNum(params.predictedProb, 0.5), 0.001, 0.999).toFixed(4)),
       ts
     );
-  });
+  };
+  if (db.inTransaction) insert();
+  else withCryptoTransaction(db, insert);
 }
 
 function scoreOutcomeAndMistake(
@@ -117,9 +119,7 @@ function scoreOutcomeAndMistake(
   return { outcome, mistakeType, lesson };
 }
 
-/**
- * Evaluates matured experiences (>= minAgeMinutes, default 60m structural or 15m fast feedback).
- */
+/** Evaluates legacy observations that lack an intraday replay plan. */
 export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinutes = 60): number {
   const cutoff = new Date(Date.now() - minAgeMinutes * 60_000).toISOString();
   const pending = db
@@ -128,6 +128,7 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
        FROM paper_ml_experiences e
        JOIN crypto_assets a ON a.asset_key = e.asset_key
        WHERE e.evaluated_at IS NULL AND e.created_at <= ? AND a.last_price_usd IS NOT NULL AND a.last_price_usd > 0
+       AND CASE WHEN json_valid(e.features_json) THEN json_type(e.features_json, '$._replayPlan') IS NULL ELSE 1 END
        LIMIT 150`
     )
     .all(cutoff) as Array<{
@@ -188,7 +189,6 @@ export function evaluateMaturedMlExperiences(db: Database.Database, minAgeMinute
   });
   return evaluated;
 }
-
 export function loadRecentEvaluatedExperiences(db: Database.Database, limit = 600): { totalRecorded: number; evalRows: EvaluatedExperienceRow[] } {
   const totalRow = db.prepare("SELECT COUNT(*) AS c FROM paper_ml_experiences").get() as { c: number };
   const desc = db.prepare(

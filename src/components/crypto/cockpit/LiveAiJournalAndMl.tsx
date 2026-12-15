@@ -81,6 +81,14 @@ export default function LiveAiJournalAndMl({ aiCycles, mlSummary, quantMetrics }
                 ))}
               </div>
             )}
+            {(latest.actions ?? []).length > 0 && (
+              <details className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-slate-300">
+                <summary className="cursor-pointer font-semibold">Exécution et contrôles du cycle</summary>
+                <ul className="mt-2 space-y-1">
+                  {latest.actions.map((action: string, index: number) => <li key={index}>{action}</li>)}
+                </ul>
+              </details>
+            )}
           </div>
         ) : (
           <p className="text-xs text-slate-500">

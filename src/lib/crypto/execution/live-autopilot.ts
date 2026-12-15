@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { withCryptoTransaction } from "../db/client";
 import { PAPER_MIN_ENTRY_USD, PAPER_TAKER_FEE_BPS, PAPER_DEFAULT_HALF_SPREAD_BPS } from "./paper-order-policy";
 import { executePaperOrder, getPaperPortfolioProjection, PaperPortfolioProjection } from "./paper-engine";
+import { selectDeepScanQuotes } from "./scan-selection";
 import {
   analyzeIntradayCandidate,
   IntradayBreakoutSignal,
@@ -35,7 +36,7 @@ export interface AutoPilotCycleResult {
  */
 export async function runLiveAutoPilotCycle(
   db: Database.Database,
-  options: { executeTrades?: boolean; maxOpenPositions?: number; preloadedQuotes?: LiveTickerQuote[] } = {}
+  options: { executeTrades?: boolean; maxOpenPositions?: number; preloadedQuotes?: LiveTickerQuote[]; impulses?: ReadonlyMap<string, number> } = {}
 ): Promise<AutoPilotCycleResult> {
   const executeTrades = options.executeTrades ?? true;
   const maxOpenPositions = options.maxOpenPositions ?? 3;
@@ -53,19 +54,7 @@ export async function runLiveAutoPilotCycle(
 
   const projBefore = getPaperPortfolioProjection(db);
   const heldKeys = new Set(projBefore.positions.map((p) => p.assetKey));
-  const anchorSyms = new Set(["BTC", "ETH", "SOL", "BNB"]);
-  const candidates = quotes
-    .filter((q) => q.quoteVolume24hUsd >= 1_000_000 || heldKeys.has(q.assetKey) || anchorSyms.has(q.symbol.toUpperCase()))
-    .sort((a, b) => {
-      const score = (q: LiveTickerQuote) => {
-        const pri = heldKeys.has(q.assetKey) ? 2000 : anchorSyms.has(q.symbol.toUpperCase()) ? 900 : 0;
-        const nearHigh = q.high24h > 0 && q.priceUsd >= q.high24h * 0.985 && q.change24hPct > 1.0 ? 14 : 0;
-        const nearLow = q.low24h > 0 && q.priceUsd <= q.low24h * 1.015 && q.change24hPct < -2.0 ? 10 : 0;
-        return pri + nearHigh + nearLow + q.range24hPct + Math.abs(q.change24hPct) * 1.4 + Math.min(8, Math.log10(Math.max(1e6, q.quoteVolume24hUsd)) - 6);
-      };
-      return score(b) - score(a);
-    })
-    .slice(0, 24);
+  const candidates = selectDeepScanQuotes(quotes, heldKeys, options.impulses ?? new Map(), Date.parse(now));
 
   const rawSignals: IntradayBreakoutSignal[] = [];
   for (let i = 0; i < candidates.length; i += 8) {

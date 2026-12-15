@@ -4,6 +4,9 @@ import { IntradayBreakoutSignal } from "../execution/live-autopilot";
 import { PaperPortfolioProjection } from "../execution/paper-engine";
 import { MlFeatureVector, OnlineMlModelSummary, recordMlExperience } from "../quant/online-ml";
 import { AutonomousDecisionOutput } from "./brains/types";
+import type { OrderBookMicro } from "./brains/types";
+import { assessPreTradeExecutionCost } from "../quant/execution-cost-guard";
+import type { MarketReplayPlan } from "../quant/ml/opportunity-replay";
 
 /**
  * Repository Pattern: persists autonomous cycle reports, ML observation rows,
@@ -18,36 +21,71 @@ export function recordCycleMlExperiences(params: {
   mlModel: OnlineMlModelSummary;
   getFeatures: (sig: IntradayBreakoutSignal) => MlFeatureVector;
   createdAt?: string;
+  replay?: {
+    cycleStartedAt: string;
+    before: PaperPortfolioProjection;
+    orderBooks: Map<string, OrderBookMicro>;
+    blockReasons: Map<string, string>;
+    marketRegime: AutonomousDecisionOutput["regime_assessment"];
+  };
 }): void {
-  const { db, topCandidates, aiOut, postProj, brainUsed, mlModel, getFeatures, createdAt } = params;
+  const { db, topCandidates, aiOut, postProj, brainUsed, mlModel, getFeatures, createdAt, replay } = params;
   const decBySym = new Map(aiOut.decisions.map((d) => [d.symbol.toUpperCase(), d.action]));
   const posDirBySym = new Map(postProj.positions.map((p) => [p.symbol.toUpperCase(), p.direction]));
+  const before = new Map(replay?.before.positions.map((p) => [p.assetKey, p]));
+  const after = new Map(postProj.positions.map((p) => [p.assetKey, p]));
+  type Order = { id: number; asset_key: string; side: "BUY" | "SHORT" | "SELL" | "COVER" };
+  const orders = (replay || createdAt ? db.prepare(
+    "SELECT id, asset_key, side FROM paper_orders WHERE status='FILLED' AND created_at>=? ORDER BY id"
+  ).all(replay?.cycleStartedAt ?? createdAt) : []) as Order[];
+  const latest = new Map(orders.map((order) => [order.asset_key, order]));
 
-  for (const s of topCandidates) {
-    const feat = getFeatures(s);
-    const act = decBySym.get(s.symbol.toUpperCase()) ?? "SKIP";
-    const posDir = posDirBySym.get(s.symbol.toUpperCase());
-    const sideForPred: "LONG" | "SHORT" = act === "SHORT" || (act === "HOLD" && posDir === "SHORT") ? "SHORT" : "LONG";
-    const candidateProbs = mlModel.predictCandidateProbs?.(feat);
-    const matchingOrder = createdAt ? db.prepare(
-      "SELECT id FROM paper_orders WHERE asset_key=? AND side=? AND status='FILLED' AND created_at>=? ORDER BY id DESC LIMIT 1"
-    ).get(s.assetKey, act, createdAt) as { id: number } | undefined : undefined;
-    const observation = { ...feat, _observationKind: "DECISION_INTENT", _executionStatus: matchingOrder ? "FILLED" : "NOT_EXECUTED",
-      _executionOrderId: matchingOrder?.id, _modelRecipe: mlModel.modelVersion, _promotionStatus: mlModel.promotionStatus,
-      _candidateProbs: candidateProbs, _candidateExpectedReturn: mlModel.predictCandidateExpectedReturn?.(feat, sideForPred),
-      _operationalProb: mlModel.predictWinProb(feat, sideForPred) };
-    recordMlExperience(db, {
-      assetKey: s.assetKey,
-      symbol: s.symbol,
-      decisionAction: act,
-      positionDirection: posDir,
-      brainUsed,
-      entryPriceUsd: s.priceUsd,
-      features: observation,
-      predictedProb: candidateProbs ? sideForPred === "SHORT" ? candidateProbs.pShort : candidateProbs.pLong : mlModel.predictWinProb(feat, sideForPred),
-      createdAt,
-    });
-  }
+  withCryptoTransaction(db, () => {
+    for (const s of topCandidates) {
+      if (replay && (s.hasCompleteHistory === false || s.quoteVolume24hUsd < 1_000_000)) continue;
+      const feat = getFeatures(s);
+      const intent = decBySym.get(s.symbol.toUpperCase()) ?? "SKIP";
+      const matchingOrder = replay ? latest.get(s.assetKey) : orders.findLast((order) => order.asset_key === s.assetKey && order.side === intent);
+      const previousPosition = before.get(s.assetKey);
+      const openPosition = after.get(s.assetKey);
+      const act = replay ? matchingOrder?.side ?? (openPosition ? "HOLD" : "SKIP") : intent;
+      const posDir = openPosition?.direction ?? previousPosition?.direction ?? posDirBySym.get(s.symbol.toUpperCase());
+      const sideForPred: "LONG" | "SHORT" = act === "SHORT" || (act === "HOLD" && posDir === "SHORT") ? "SHORT" : "LONG";
+      const candidateProbs = mlModel.predictCandidateProbs?.(feat);
+      const costFor = (side: "LONG" | "SHORT") => assessPreTradeExecutionCost({ signal: s, side,
+        orderBook: replay?.orderBooks.get(s.binanceSymbol), fundingPct: feat.fundingPct, mlActive: false, expectedRawReturnPct: 0 });
+      const longCost = replay ? costFor("LONG") : null;
+      const shortCost = replay ? costFor("SHORT") : null;
+      const positioned = act === "SELL" || act === "COVER" ? previousPosition : act === "HOLD" ? openPosition : undefined;
+      const replayPlan: MarketReplayPlan | undefined = replay && longCost && shortCost ? {
+        binanceSymbol: s.binanceSymbol, intendedAction: intent, blockReason: replay.blockReasons.get(s.symbol.toUpperCase()),
+        longOmissionReason: replay.marketRegime === "DEFENSIVE_CASH" ? "régime défensif"
+          : postProj.positions.length >= 5 ? "portefeuille complet" : undefined,
+        shortOmissionReason: postProj.positions.length >= 5 ? "portefeuille complet" : undefined,
+        long: { stopUsd: s.chandelierStop4h, costPct: longCost.estimatedRoundTripCostPct,
+          signaled: longCost.allowed && !s.isChopShieldActive && s.action === "BUY_BREAKOUT" },
+        short: { stopUsd: s.chandelierShortStop4h, costPct: shortCost.estimatedRoundTripCostPct,
+          signaled: shortCost.allowed && !s.isChopShieldActive && s.action === "SHORT_BREAKDOWN" },
+        positionSide: positioned?.direction, positionStopUsd: positioned?.stopLossUsd ?? undefined,
+      } : undefined;
+      const observation = { ...feat, _observationKind: "DECISION_INTENT", _executionStatus: matchingOrder ? "FILLED" : "NOT_EXECUTED",
+        _executionOrderId: matchingOrder?.id, _modelRecipe: mlModel.modelVersion, _promotionStatus: mlModel.promotionStatus,
+        _replayPlan: replayPlan,
+        _candidateProbs: candidateProbs, _candidateExpectedReturn: mlModel.predictCandidateExpectedReturn?.(feat, sideForPred),
+        _operationalProb: mlModel.predictWinProb(feat, sideForPred) };
+      recordMlExperience(db, {
+        assetKey: s.assetKey,
+        symbol: s.symbol,
+        decisionAction: act,
+        positionDirection: posDir,
+        brainUsed,
+        entryPriceUsd: s.priceUsd,
+        features: observation,
+        predictedProb: candidateProbs ? sideForPred === "SHORT" ? candidateProbs.pShort : candidateProbs.pLong : mlModel.predictWinProb(feat, sideForPred),
+        createdAt,
+      });
+    }
+  });
 }
 
 export function insertAiAgentCycle(
@@ -122,6 +160,7 @@ export function serializeMlSummary(ml: OnlineMlModelSummary) {
     metaParams: ml.metaParams ?? null,
     candidateDiagnostics: ml.candidateDiagnostics ?? null,
     trainedSamples: ml.trainedSamples,
+    replayProgress: ml.replayProgress ?? null,
     totalRecorded: ml.totalRecorded,
     liveAccuracyPct: ml.liveAccuracyPct,
     mistakesCount: ml.mistakesCount,

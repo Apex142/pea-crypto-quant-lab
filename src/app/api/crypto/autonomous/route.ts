@@ -28,7 +28,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 function autonomousStatus(db: Database.Database, cloudSync = getCloudSyncDiagnostics()) {
-  const ml = trainOnlineMlModel(db);
+  const ml = trainOnlineMlModel(db, { replayedOnly: true });
   const controlState = getAutonomousControlState(db);
   const proj = getPaperPortfolioProjection(db);
   const nextRunAt = controlState.enabled && controlState.lastRunAt
@@ -131,7 +131,7 @@ export async function POST(req: Request) {
           lastSignals: report.signals,
         });
 
-        const ml = trainOnlineMlModel(db);
+        const ml = trainOnlineMlModel(db, { replayedOnly: true });
         return {
           ...report,
           controlState,

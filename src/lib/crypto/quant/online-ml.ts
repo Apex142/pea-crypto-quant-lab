@@ -18,6 +18,7 @@ import {
   vectorizeFeatures,
 } from "./ml/features";
 import { loadRecentEvaluatedExperiences } from "./ml/experience-repo";
+import { loadReplayedExperiences } from "./ml/opportunity-replay";
 import { computeRegimeBandit } from "./ml/regime-bandit";
 import { buildTrainingSamples, evaluatePromotionGate } from "./ml/promotion-gate";
 import { predictExpectedReturnFromHead } from "./ml/return-head";
@@ -50,10 +51,11 @@ export { evaluateMaturedMlExperiences, recordMlExperience } from "./ml/experienc
  * - Timestamp-Grouped Purged Walk-Forward Split + Out-of-Fold Temperature Scaling
  * - Sortino-Penalized Economic Utility Bandit (with Shadow Counterfactual Learning) + Quarter-Kelly Sizer
  */
-export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary {
-  const { totalRecorded, evalRows } = loadRecentEvaluatedExperiences(db, 1200);
-  const candidateBandit = computeRegimeBandit(evalRows);
+export function trainOnlineMlModel(db: Database.Database, options: { replayedOnly?: boolean } = {}): OnlineMlModelSummary {
   const nowMs = Date.now();
+  const replay = options.replayedOnly ? loadReplayedExperiences(db, nowMs) : undefined;
+  const { totalRecorded, evalRows } = replay ?? loadRecentEvaluatedExperiences(db, 1200);
+  const candidateBandit = computeRegimeBandit(evalRows);
   const samples = buildTrainingSamples(evalRows, nowMs);
   const { oosMetrics, promotionStatus, promotionReason } = evaluatePromotionGate(samples, nowMs);
   const candidate = fitCandidateModel(samples, nowMs);
@@ -84,7 +86,14 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
 
   const actionEvaluated = evalRows.filter((r) => r.outcome_label !== null);
   const wins = actionEvaluated.filter((r) => r.outcome_label === 1).length;
-  const mistakes = [...evalRows].reverse().filter((r) => r.mistake_type && r.mistake_type !== "NONE");
+  const mistakes = replay?.mistakes ?? [...evalRows].reverse().filter((r) => r.mistake_type && r.mistake_type !== "NONE");
+  const seenMistakes = new Set<string>();
+  const recentMistakes = mistakes.filter((m) => {
+    const key = `${m.symbol}:${m.mistake_type}:${m.created_at.slice(0, 13)}`;
+    if (seenMistakes.has(key)) return false;
+    seenMistakes.add(key);
+    return true;
+  });
 
   const predictProbs = (f: MlFeatureVector): MlTriClassProbs => {
     const x = vectorizeFeatures(f);
@@ -124,11 +133,12 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     promotionStatus,
     promotionReason,
     trainedSamples: samples.length,
+    replayProgress: replay ? { replayed: replay.replayed, pending: replay.pending, expired: totalRecorded - replay.replayed - replay.pending } : undefined,
     totalRecorded,
     liveAccuracyPct:
       oosMetrics.directionalAccuracyOosPct ??
       (actionEvaluated.length > 0 ? Number(((wins / actionEvaluated.length) * 100).toFixed(1)) : null),
-    mistakesCount: mistakes.length,
+    mistakesCount: recentMistakes.length,
     oosMetrics,
     bandit,
     ensemble: dual.summary,
@@ -138,12 +148,12 @@ export function trainOnlineMlModel(db: Database.Database): OnlineMlModelSummary 
     featureWeights,
     longWeights,
     shortWeights,
-    recentMistakes: mistakes.slice(0, 8).map((m) => ({
+    recentMistakes: recentMistakes.slice(0, 8).map((m) => ({
       id: m.id,
       symbol: m.symbol,
       action: m.decision_action,
       mistakeType: m.mistake_type ?? "NONE",
-      returnPct: m.realized_return_pct,
+      returnPct: replay ? JSON.parse(m.features_json)._replayResult.lessonNetPct ?? m.realized_return_pct : m.realized_return_pct,
       lesson: m.lesson_note ?? "",
       createdAt: m.created_at,
     })),

@@ -9,6 +9,7 @@ import { IntradayBreakoutSignal } from "../execution/live-autopilot";
 import { OrderBookMicro } from "./brains/types";
 import { SECTOR_BY_SYM, createCanonicalMlFeatureResolver } from "./market-context";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
+import { selectDirectionalContext } from "../execution/scan-selection";
 
 /**
  * Builder Pattern: assembles the fenced, point-in-time Quantitative + Microstructure +
@@ -38,7 +39,7 @@ export function buildOptimizedAiDossier(params: {
   const getFeatures = params.getFeatures ?? createCanonicalMlFeatureResolver({ db,
     orderBooks: params.orderBooks ?? new Map(), dispersionPct, btcChange24hPct, currentFearGreed: fearGreedVal });
 
-  const enrichedCandidates = signals.slice(0, 12).map((s) => {
+  const enrichedCandidates = selectDirectionalContext(signals, 12).map((s) => {
     const bars = getCryptoBars(db, s.assetKey, "1d", 260);
     const snap =
       bars.length >= 60
@@ -153,7 +154,7 @@ export function buildOptimizedAiDossier(params: {
 
   const prompt = `Tu es un Gérant Quantitatif Crypto Autonome (SIMULATION PURE sur 100 $ virtuels, Long + Short 1×).
 PROTOCOLE D'EXCELLENCE 20/20 :
-1. **Bandit & Online ML** : intègre \`onlineMl.bandit\` (bras recommandé) et \`mlProbs\` (pLong/pShort) + évite les erreurs listées dans \`recentMistakesToAvoid\`.
+1. **Online ML** — En mode ACTIVE, utilise les probabilités pLong et pShort pour départager les signaux. Les leçons rejouées indiquent le contexte à vérifier. En mode SHADOW, applique les règles quantitatives.
 2. **Gestion des positions ouvertes** : \`SELL\` ferme un LONG, \`COVER\` ferme un SHORT. Si un SHORT rebondit > VWAP 15m / EMA50 4h ou perd > 1.2 %, émets \`COVER\`. Si un gagnant tient son stop, privilégie \`HOLD\`.
 3. **Nouvelles entrées décisives (max 5 positions, 20 % max/crypto)** — NE RESTE PAS PASSIF quand un vrai signal est propre :
    - LONG (\`BUY\`) : \`aboveEma50_4h=true\` + \`aboveVwap15m=true\` + (\`squeezeState="SHORT_SQUEEZE_FUEL"\` ou \`idiosyncraticAlpha >= 0.85\` ou RVOL >= 1.0). Évite \`LONG_CROWD_TRAP\`.

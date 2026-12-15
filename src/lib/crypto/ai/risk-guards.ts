@@ -13,11 +13,7 @@ import { operationalPrediction, operationalSizing } from "./operational-ml";
 
 export { applyMechanicalProfitLocks } from "./profit-locks";
 
-/**
- * Chain of Responsibility Risk Guards (Gemini, Codex, AND Quant):
- * - Exits (SELL/COVER) ALWAYS bypass cooldown & circuit breakers
- * - Openings pass Cooldown -> Black-Swan Shock -> Chop Shield -> Sector -> Execution Cost -> Portfolio Risk g(D)*m_t*s_t -> Crowding Euphoria -> ML/Bandit -> Kelly
- */
+/** Exits bypass entry guards. Openings share the same checks across all brains. */
 export function executeValidatedDecisions(params: {
   db: Database.Database;
   aiOut: AutonomousDecisionOutput;
@@ -29,6 +25,7 @@ export function executeValidatedDecisions(params: {
   btcChange24hPct?: number;
   blackSwanShock?: NewsShockAssessment;
   getFeatures: (sig: IntradayBreakoutSignal) => MlFeatureVector;
+  blockReasons?: Map<string, string>;
 }): { actionsExecuted: string[]; ordersExecuted: number } {
   const { db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed, blackSwanShock, getFeatures } = params;
   const btcChg = params.btcChange24hPct ?? 0;
@@ -72,11 +69,16 @@ export function executeValidatedDecisions(params: {
     }
 
     const recentOrd = db.prepare("SELECT id FROM paper_orders WHERE symbol = ? AND created_at > ? LIMIT 1").get(sym, fifteenMinAgo);
-    if (recentOrd) { actionsExecuted.push(`[Cooldown 15m] ${dec.action} ${sym} ignoré pour éviter le sur-trading.`); continue; }
-    if (liveProj.positions.length >= 5 || liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
+    const reject = (category: string, detail: string) => {
+      params.blockReasons?.set(sym, category);
+      actionsExecuted.push(detail);
+    };
+    if (recentOrd) { reject("pause de 15 min", `[Cooldown 15m] ${dec.action} ${sym} ignoré pour éviter le sur-trading.`); continue; }
+    if (liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
+    if (liveProj.positions.length >= 5) { reject("portefeuille complet", `${dec.action} ${sym} refusé : portefeuille complet.`); continue; }
 
     const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
-    if (!Number.isFinite(dec.allocation_pct) || dec.allocation_pct <= 0) { actionsExecuted.push(`[Taille] ${dec.action} ${sym} refusé : allocation nulle ou invalide.`); continue; }
+    if (!Number.isFinite(dec.allocation_pct) || dec.allocation_pct <= 0) { reject("allocation invalide", `[Taille] ${dec.action} ${sym} refusé : allocation nulle ou invalide.`); continue; }
 
     // F1 — Black-Swan News / Flash-Crash Shield (never chases into a sudden structural shock)
     if (blackSwanShock && blackSwanShock.severity !== "NONE") {
@@ -84,17 +86,17 @@ export function executeValidatedDecisions(params: {
         blackSwanShock.severity === "CAUTION_PAUSE_ENTRIES" ||
         (side === "LONG" && (blackSwanShock.marketWide || blackSwanShock.affectedSymbols.includes(sym)));
       if (blocksThis) {
-        actionsExecuted.push(`${blackSwanShock.detail} (${dec.action} ${sym} bloqué).`);
+        reject("choc de marché", `${blackSwanShock.detail} (${dec.action} ${sym} bloqué).`);
         continue;
       }
     }
 
     const secCheck = checkSectorDiversification(liveProj.positions, sym, 2);
-    if (!secCheck.allowed) { actionsExecuted.push(secCheck.reason!); continue; }
+    if (!secCheck.allowed) { reject("concentration sectorielle", secCheck.reason!); continue; }
 
     const logBlock = (s: "LONG" | "SHORT", feat: MlFeatureVector, reason: string) => {
-      actionsExecuted.push(reason);
-      if (sig) {
+      reject(reason.match(/^\[([^\]]+)\]/)?.[1] ?? "filtre d'exécution", reason);
+      if (sig && !params.blockReasons) {
         recordShadowBlockedExperience(db, {
           assetKey: sig.assetKey, symbol: sig.symbol, blockedSide: s, brainUsed,
           entryPriceUsd: sig.priceUsd, features: feat, predictedProb: mlModel.predictWinProb(feat, s), guardReason: reason,
@@ -106,14 +108,14 @@ export function executeValidatedDecisions(params: {
     const isCapitulation = side === "LONG" && currentFearGreed <= 15 && (ob?.bidAskImbalance ?? 0) >= 0.25 && dec.conviction_0_100 >= 75 && Boolean(sig?.aboveVwap15m) && liveProj.positions.length === 0;
 
     if (side === "SHORT" && (!sig || sig.aboveEma50_4h)) {
-      actionsExecuted.push(`[Garde-Fou Quant] SHORT ${sym} bloqué (au-dessus EMA50 4h ou hors scanner).`);
+      reject("tendance 4 h", `[Garde-Fou Quant] SHORT ${sym} bloqué (au-dessus EMA50 4h ou hors scanner).`);
       continue;
     }
     if (side === "LONG" && (!sig || (aiOut.regime_assessment === "DEFENSIVE_CASH" && !isCapitulation) || (!sig.aboveEma50_4h && !isCapitulation))) {
-      actionsExecuted.push(`[Garde-Fou Quant] Achat ${sym} bloqué (régime ${aiOut.regime_assessment} / sous EMA50 4h hors Capitulation validée).`);
+      reject("régime ou tendance 4 h", `[Garde-Fou Quant] Achat ${sym} bloqué (régime ${aiOut.regime_assessment} / sous EMA50 4h hors Capitulation validée).`);
       continue;
     }
-    if (!sig || sig.quoteVolume24hUsd < 1_000_000 || /Listing trop récent|Historique 4h\/1h insuffisant/i.test(sig.reason)) {
+    if (!sig || sig.hasCompleteHistory === false || sig.quoteVolume24hUsd < 1_000_000 || /Listing trop récent|Historique 4h\/1h insuffisant/i.test(sig.reason)) {
       if (sig) actionsExecuted.push(`[Garde-Fou Éligibilité] ${dec.action} ${sym} bloqué (${sig.reason}).`);
       continue;
     }
@@ -173,7 +175,7 @@ export function executeValidatedDecisions(params: {
       requestedAllocPct: Math.min(maxAlloc, Math.max(0, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
       stopDistanceFrac: stopDist, roundTripCostPct: costGuard.estimatedRoundTripCostPct,
     });
-    if (sizing.notionalUsd === 0) actionsExecuted.push(`[Taille] ${dec.action} ${sym} refusé : ${sizing.reason}`);
+    if (sizing.notionalUsd === 0) reject("taille ou budget de risque", `[Taille] ${dec.action} ${sym} refusé : ${sizing.reason}`);
 
     if (sizing.notionalUsd > 0) {
       try {
@@ -189,7 +191,7 @@ export function executeValidatedDecisions(params: {
         ordersExecuted++;
         actionsExecuted.push(res.message);
       } catch (err) {
-        actionsExecuted.push(`${dec.action} ${sym} bloqué : ${err instanceof Error ? err.message : String(err)}`);
+        reject("refus du moteur papier", `${dec.action} ${sym} bloqué : ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }

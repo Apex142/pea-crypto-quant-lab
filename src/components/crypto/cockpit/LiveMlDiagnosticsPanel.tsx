@@ -14,7 +14,7 @@ export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { ml
     <section className="rounded-xl border border-sky-500/30 bg-slate-900/70 p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-semibold text-sky-200">
-          <Activity className="h-4 w-4 text-sky-400" /> Online ML Dual-Head, Hedge Ensemble, Bandit UCB1 &amp; Bêtises
+          <Activity className="h-4 w-4 text-sky-400" /> Apprentissage et rejeu des décisions
         </h3>
         {mlSummary && (
           <div className="flex flex-wrap gap-2 text-[11px]">
@@ -28,7 +28,9 @@ export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { ml
               {mlSummary.promotionStatus === "ACTIVE" ? "ML ACTIF (OOS Validé)" : "SHADOW (Anti-Surapprentissage)"}
             </span>
             <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-200">
-              {mlSummary.totalRecorded} décisions • {mlSummary.trainedSamples} évaluées
+              {mlSummary.replayProgress
+                ? `${mlSummary.replayProgress.replayed} rejouées · ${mlSummary.trainedSamples} utilisées par le modèle`
+                : `${mlSummary.totalRecorded} décisions · ${mlSummary.trainedSamples} évaluées`}
             </span>
             {mlSummary.oosMetrics?.brierSkillScore != null && (
               <span className="rounded-full bg-fuchsia-500/15 px-2.5 py-0.5 font-semibold text-fuchsia-200">
@@ -42,13 +44,19 @@ export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { ml
               </span>
             )}
             <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-200">
-              {mlSummary.mistakesCount} bêtise(s)
+              {mlSummary.mistakesCount} leçon(s) récente(s)
             </span>
           </div>
         )}
       </div>
 
       <LiveQuantMetricsBar quantMetrics={quantMetrics} metaParams={mlSummary?.metaParams} />
+      {mlSummary?.replayProgress && (
+        <p className="mb-3 text-[11px] text-slate-400">
+          Rejeu sur 60 min après la décision, avec stop initial et coûts estimés.
+          {" "}{mlSummary.replayProgress.pending} en attente · {mlSummary.replayProgress.expired} expirées.
+        </p>
+      )}
 
       {mlSummary?.promotionReason && (
         <p className="mb-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-300">
@@ -128,7 +136,7 @@ export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { ml
             </div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <div className="mb-2 font-semibold text-slate-200">Bêtises &amp; Opportunités Ratées (ré-injectées à l&apos;IA)</div>
+            <div className="mb-2 font-semibold text-slate-200">Erreurs et occasions à examiner</div>
             {(mlSummary.recentMistakes ?? []).length > 0 ? (
               <div className="space-y-1.5">
                 {mlSummary.recentMistakes.map((m: any) => (
@@ -139,7 +147,7 @@ export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { ml
               </div>
             ) : (
               <p className="text-[11px] text-slate-500">
-                Chaque cycle enregistre toutes les décisions. Après maturation, le Dual-Head ML + Bandit UCB1 ajustent poids, Kelly et garde-fous.
+                Les leçons apparaissent quand le rejeu met en évidence un signal ignoré, un filtre coûteux ou une décision défavorable.
               </p>
             )}
           </div>

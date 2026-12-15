@@ -35,6 +35,7 @@ export interface IntradayBreakoutSignal {
   explosiveScore: number;
   shortScore: number;
   takerBuyPressure?: number;
+  hasCompleteHistory?: boolean;
   return15mPct?: number;
   tsmomForecast4h?: number;
   choppiness14?: number; efficiencyRatio14?: number; isChopShieldActive?: boolean;
@@ -104,13 +105,13 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
   const k4 = res4h?.ok ? onlyClosed(await res4h.json().catch(() => [])) : [];
   const k1 = res1h?.ok ? onlyClosed(await res1h.json().catch(() => [])) : [];
   const k15 = res15m?.ok ? onlyClosed(await res15m.json().catch(() => [])) : [];
-  if (k4.length < 20 || k1.length < 10) {
+  if (k4.length < 20 || k1.length < 10 || k15.length < 20) {
     return {
       assetKey: q.assetKey, symbol: q.symbol, binanceSymbol: q.binanceSymbol, priceUsd: q.priceUsd, change24hPct: q.change24hPct,
       quoteVolume24hUsd: q.quoteVolume24hUsd, rvol1h: 1, rsi15m: 50, aboveVwap15m: false, atr4hPct: Math.max(2, q.range24hPct * 0.5),
       aboveEma50_4h: false, breakout4h: false, breakdown4h: false, chandelierStop4h: Number((q.priceUsd * 0.92).toPrecision(6)),
       chandelierShortStop4h: Number((q.priceUsd * 1.08).toPrecision(6)), explosiveScore: 0, shortScore: 0, takerBuyPressure: 0,
-      action: "AVOID", reason: "Historique 4h/1h insuffisant ou timeout — exclu par sécurité.",
+      hasCompleteHistory: false, action: "AVOID", reason: "Historique 4h/1h/15m insuffisant ou timeout.",
     };
   }
   const closes4 = k4.map((c) => Number(c[4])); const highs4 = k4.map((c) => Number(c[2])); const lows4 = k4.map((c) => Number(c[3]));
@@ -193,6 +194,6 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
     chandelierShortStop4h: Number(chandelierShortStop4h.toPrecision(6)), explosiveScore: score,
     shortScore, takerBuyPressure, return15mPct, tsmomForecast4h,
     choppiness14: chopMetrics.choppiness14, efficiencyRatio14: chopMetrics.efficiencyRatio14,
-    isChopShieldActive: chopMetrics.isChopShieldActive, action, reason,
+    isChopShieldActive: chopMetrics.isChopShieldActive, hasCompleteHistory: k4.length >= 65, action, reason,
   };
 }

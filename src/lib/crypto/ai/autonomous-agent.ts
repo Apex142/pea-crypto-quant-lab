@@ -1,5 +1,7 @@
 import Database from "better-sqlite3";
-import { evaluateMaturedMlExperiences, trainOnlineMlModel } from "../quant/online-ml";
+import { trainOnlineMlModel } from "../quant/online-ml";
+import { replayMaturedMlExperiences } from "../quant/ml/opportunity-replay";
+import { selectDirectionalContext } from "../execution/scan-selection";
 import { rankAlphaCandidates } from "../quant/alpha-ranker";
 import { fetchSqueezeMetricsBatch } from "../quant/squeeze-alpha";
 import { runConvexityAccelerator } from "../quant/convexity-accelerator";
@@ -44,23 +46,34 @@ export async function runAutonomousAiTradingCycle(
 ): Promise<AutonomousCycleReport> {
   const emit = (step: string, detail: string, pct: number) => options.onProgress?.({ step, detail, pct });
   const now = new Date().toISOString();
-  const equityBefore = getPaperPortfolioProjection(db).totalEquityUsd;
+  const portfolioBefore = getPaperPortfolioProjection(db);
+  const equityBefore = portfolioBefore.totalEquityUsd;
+  const previousQuotes = db.prepare(`SELECT asset_key, last_price_usd FROM crypto_assets
+    WHERE last_price_usd > 0 AND updated_at BETWEEN ? AND ?`).all(
+    new Date(Date.parse(now) - 35 * 60_000).toISOString(), new Date(Date.parse(now) - 60_000).toISOString(),
+  ) as Array<{ asset_key: string; last_price_usd: number }>;
 
   emit("quotes", "Découverte & prix en direct de 120+ cryptos liquides Binance Spot...", 12);
   const quotes = await refreshLiveBinanceQuotes(db);
+  const previousPrices = new Map(previousQuotes.map((q) => [q.asset_key, q.last_price_usd]));
+  const impulses = new Map(quotes.flatMap((q) => {
+    const previous = previousPrices.get(q.assetKey);
+    return previous ? [[q.assetKey, (q.priceUsd / previous - 1) * 100] as const] : [];
+  }));
   const sectorPerf24h = computeSectorPerf24h(quotes);
 
   emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 24...`, 30);
   const newsWithCap = maybeRefreshNewsAndMacro(
     db, quotes.slice(0, 8).map(q => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
   ).catch(() => false);
-  const [didSyncNews, mechScan] = await Promise.all([
+  const [didSyncNews, mechScan, newlyEval] = await Promise.all([
     newsWithCap,
-    runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 5, preloadedQuotes: quotes }),
+    runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 5, preloadedQuotes: quotes, impulses }),
+    replayMaturedMlExperiences(db),
   ]);
   if (!didSyncNews) emit("news_macro_cached", "Actus & Macro en cache (< 8 min ou cap latence 5.5s).", 42);
 
-  const top10 = mechScan.signals.slice(0, 10);
+  const top10 = selectDirectionalContext(mechScan.signals, 10);
   const [orderBooks, squeezeBySym] = await Promise.all([
     hydrateTopCandidatesContext(db, top10, emit),
     fetchSqueezeMetricsBatch(top10),
@@ -80,11 +93,9 @@ export async function runAutonomousAiTradingCycle(
   });
   if (blackSwanShock.severity !== "NONE") actionsExecuted.push(blackSwanShock.detail);
 
-  // Dual-speed online learning: evaluate matured 60m labels & re-train Self-Tuning Dual-Head ML + Bandit
-  const newlyEval = evaluateMaturedMlExperiences(db, 60);
-  const mlModel = trainOnlineMlModel(db);
+  const mlModel = trainOnlineMlModel(db, { replayedOnly: true });
   if (newlyEval > 0) {
-    emit("ml_train", `Online ML v5 + Bandit ré-entraînés : ${newlyEval} obs évaluées (${mlModel.promotionStatus}, bras ${mlModel.bandit?.recommendedArm ?? "AUTO"}).`, 63);
+    emit("ml_train", `${newlyEval} observations rejouées sur 60 min · ML ${mlModel.promotionStatus}.`, 63);
   }
 
   const fngRow = db
@@ -96,7 +107,8 @@ export async function runAutonomousAiTradingCycle(
   });
 
   // Cross-Sectional Alpha Ranking (Idiosyncratic Alpha + ΔOI/Funding Squeeze Fuel) + Convexity Accelerator
-  const rankedSignals = rankAlphaCandidates({ signals: mechScan.signals, btcChange24hPct: mechScan.btcChange24hPct, mlModel, getFeatures, squeezeBySym }).map((r) => r.signal);
+  const usableSignals = mechScan.signals.filter((s) => s.hasCompleteHistory !== false);
+  const rankedSignals = rankAlphaCandidates({ signals: usableSignals, btcChange24hPct: mechScan.btcChange24hPct, mlModel, getFeatures, squeezeBySym }).map((r) => r.signal);
   for (const rs of rankedSignals) sigBySym.set(rs.symbol.toUpperCase(), rs);
 
   if (blackSwanShock.severity === "NONE") {
@@ -110,7 +122,7 @@ export async function runAutonomousAiTradingCycle(
   const projForAi = getPaperPortfolioProjection(db);
   const { prompt, sha256, stats } = buildOptimizedAiDossier({
     db, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
-    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, orderBooks, sectorPerf24h, mlModel,
+    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, orderBooks, sectorPerf24h, mlModel, getFeatures,
   });
 
   emit("dossier_ready", `Dossier IA prêt (${stats.candidatesAnalyzed} leaders / ${quotes.length} cryptos, ${stats.orderbooksFetched} carnets)...`, 66);
@@ -130,9 +142,10 @@ export async function runAutonomousAiTradingCycle(
 
   emit("execute", `Validation Garde-Fous Quant, Diversification & Kelly (${brainUsed})...`, 92);
 
+  const blockReasons = new Map<string, string>();
   const execRes = executeValidatedDecisions({
     db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed,
-    btcChange24hPct: mechScan.btcChange24hPct, blackSwanShock, getFeatures,
+    btcChange24hPct: mechScan.btcChange24hPct, blackSwanShock, getFeatures, blockReasons,
   });
   ordersExecuted += execRes.ordersExecuted;
   actionsExecuted.push(...execRes.actionsExecuted);
@@ -140,10 +153,10 @@ export async function runAutonomousAiTradingCycle(
     actionsExecuted.push(`Cerveau ${brainUsed} : discipline respectée, aucun ordre forcé sur ce cycle.`);
   }
 
-  // Record 18 multi-asset ML observations stamped with canonical cycle timestamp (leak-free timestamp-block CV)
   recordCycleMlExperiences({
-    db, topCandidates: rankedSignals.slice(0, 18), aiOut, postProj: getPaperPortfolioProjection(db),
-    brainUsed, mlModel, getFeatures, createdAt: now,
+    db, topCandidates: rankedSignals, aiOut, postProj: getPaperPortfolioProjection(db),
+    brainUsed, mlModel, getFeatures, createdAt: new Date().toISOString(),
+    replay: { cycleStartedAt: now, before: portfolioBefore, orderBooks, blockReasons, marketRegime: mechScan.regime },
   });
 
   const finalProj = getPaperPortfolioProjection(db, { persistHwm: true });
@@ -154,7 +167,7 @@ export async function runAutonomousAiTradingCycle(
   // Post-execution plain-French Nova explanation (intent + what went well + what went wrong/blocked)
   const novaLine = buildPostExecutionNovaSummary({
     universeScannedCount: quotes.length,
-    deepScannedCount: mechScan.signals.length,
+    deepScannedCount: usableSignals.length,
     aiOut, actionsExecuted, ordersExecuted, portfolio: finalProj, blackSwanShock, mlModel,
     socialMoodLabel: loadCachedSocialMoodSnapshot(db)?.summary.moodLabel,
   });
