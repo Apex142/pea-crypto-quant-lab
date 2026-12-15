@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
 import { GeminiPausedError, geminiKeyId, readGeminiAvailability, readGeminiPause, saveGeminiAvailability } from "./gemini-quota";
+import { countGeminiPremiumRequest, orderGeminiModels, type GeminiQuality } from "./gemini-model-policy";
+import { readGeminiText, requestGemini } from "./gemini-transport";
 
 interface DiscoveredCache {
   keyId: string;
@@ -98,6 +100,7 @@ export async function generateWithActiveGemini(params: {
   totalBudgetMs?: number;
   quotaDb?: Database.Database;
   validateText?: (text: string) => void;
+  quality?: GeminiQuality;
 }): Promise<{ text: string; modelUsed: string }> {
   const startedAt = Date.now();
   const totalBudget = params.totalBudgetMs ?? (process.env.VERCEL === "1" ? 14_500 : 28_000);
@@ -122,34 +125,20 @@ export async function generateWithActiveGemini(params: {
       throw error;
     }
   }
-  const savedModel = state.workingModels[lane];
-  const models = [...new Set([configured, savedModel, ...catalog].filter((model): model is string => Boolean(model)))];
+  const models = orderGeminiModels({ state, now: startedAt, catalog, configured, lane, quality: params.quality });
   const errors: string[] = [];
   const paused = models.map((model) => state.modelPauses[model]).filter((pause) => pause?.until > startedAt);
 
-  for (const model of models.filter((model) => !(state.modelPauses[model]?.until > startedAt)).slice(0, process.env.VERCEL === "1" ? 3 : 5)) {
+  const attempts = models.filter((model) => !(state.modelPauses[model]?.until > startedAt)).slice(0, process.env.VERCEL === "1" ? 3 : 5);
+  for (const [index, model] of attempts.entries()) {
     const remainingMs = totalBudget - (Date.now() - startedAt);
     if (remainingMs < 2_000) break;
     let response: Response;
     let text: string;
+    if (countGeminiPremiumRequest(state, model, Date.now())) saveGeminiAvailability(state, quotaDb);
     try {
-      response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: params.prompt }] }],
-            generationConfig: {
-              ...(params.jsonMode || params.responseJsonSchema ? { responseMimeType: "application/json" } : {}),
-              ...(params.responseJsonSchema ? { responseJsonSchema: params.responseJsonSchema } : {}),
-              temperature: params.temperature ?? 0.2,
-              ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-            },
-          }),
-          signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(perModelTimeout, remainingMs)))),
-        }
-      );
+      const reserve = index < attempts.length - 1 && remainingMs >= 6_000 ? 3_000 : 0;
+      response = await requestGemini(model, params, Math.floor(Math.min(perModelTimeout, remainingMs - reserve)));
     } catch {
       errors.push(`${model} : réponse réseau indisponible`);
       continue;
@@ -171,17 +160,15 @@ export async function generateWithActiveGemini(params: {
           invalidateGeminiModelCache();
           state.catalog = undefined;
           state.modelPauses[model] = { until: Date.now() + CACHE_TTL_MS, reason: "modèle Gemini indisponible (HTTP 404)" };
+        } else if (response.status >= 500) {
+          state.modelPauses[model] = { until: Date.now() + 120_000, reason: `Gemini indisponible (HTTP ${response.status})` };
         }
       }
       continue;
     }
     try {
-      const json = (await response.json()) as {
-        candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
-      };
-      const candidate = json.candidates?.[0];
-      text = (candidate?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("").trim();
-      if (!text || (candidate?.finishReason && candidate.finishReason !== "STOP")) throw new Error();
+      text = await readGeminiText(response, model);
+      if (!text) throw new Error();
       params.validateText?.(text);
     } catch {
       errors.push(`${model} : réponse incomplète ou invalide`);

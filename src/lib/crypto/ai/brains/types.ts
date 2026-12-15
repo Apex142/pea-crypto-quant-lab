@@ -28,6 +28,31 @@ export const AutonomousDecisionSchema = z.object({
 
 export type AutonomousDecisionOutput = z.infer<typeof AutonomousDecisionSchema>;
 
+export function parseAutonomousDecision(text: string): AutonomousDecisionOutput {
+  if (text.length > 64_000) throw new Error("Réponse du modèle trop volumineuse.");
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const output = AutonomousDecisionSchema.strict().parse(JSON.parse(cleaned));
+  const requiredText = [output.mascot_one_liner, output.market_thesis, output.sector_rotation_view, output.self_critique];
+  if (requiredText.some((s) => s.trim().length < 3) || output.market_thesis.trim() === "Analyse Gemini en cours.") {
+    throw new Error("Analyse vide ou incomplète.");
+  }
+  const symbols = new Set<string>();
+  for (const decision of output.decisions) {
+    decision.symbol = decision.symbol.trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9._-]{0,29}$/.test(decision.symbol) || symbols.has(decision.symbol)) {
+      throw new Error("Symbole invalide ou dupliqué.");
+    }
+    symbols.add(decision.symbol);
+    if (decision.quant_reason.trim().length < 5 || decision.news_factor.trim().length < 3) {
+      throw new Error("Décision sans justification exploitable.");
+    }
+    if ((decision.action === "BUY" || decision.action === "SHORT") && decision.allocation_pct <= 0) {
+      throw new Error("Allocation nulle pour une nouvelle position.");
+    }
+  }
+  return output;
+}
+
 export const AUTONOMOUS_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -118,6 +143,7 @@ export interface AutonomousCycleReport {
 
 export interface BrainExecutionContext {
   deadlineAtMs?: number;
+  analysisPriority?: "routine" | "priority";
   prompt: string;
   portfolio: PaperPortfolioProjection;
   regime: "ATTACK_HIGH_DISPERSION" | "ATTACK_MODERATE" | "DEFENSIVE_CASH";

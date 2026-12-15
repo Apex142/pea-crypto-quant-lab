@@ -112,7 +112,7 @@ export default function LiveEquityBanner(p: LiveEquityBannerProps) {
             onChange={(e) => p.onChangeBrain(e.target.value as BrainMode)}
             className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-xs font-semibold text-slate-200"
           >
-            <option value="AUTO">Cerveau : Auto (Gemini / Codex + Quant)</option>
+            <option value="AUTO">Cerveau : Auto (Gemini, secours IA et Quant)</option>
             <option value="GEMINI">Cerveau : Gemini Cloud (auto-modèle)</option>
             <option value="CODEX">Cerveau : Codex CLI local + Quant</option>
             <option value="QUANT">Cerveau : Quant ML Adaptatif (0 quota)</option>

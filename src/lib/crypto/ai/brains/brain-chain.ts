@@ -3,16 +3,11 @@ import { GeminiBrainStrategy } from "./gemini-brain";
 import { CodexBrainStrategy } from "./codex-brain";
 import { QuantBrainStrategy } from "./quant-brain";
 import { GeminiPausedError } from "./gemini-quota";
+import { OpenAiBrainStrategy } from "./openai-brain";
 
 export type PreferredBrain = "AUTO" | "CODEX" | "GEMINI" | "QUANT";
 
-/**
- * Chain of Responsibility orchestrating AI Brain Strategies:
- * AUTO  -> Gemini (dynamic active model) -> Local Codex CLI -> Adaptive Quant ML
- * CODEX -> Local Codex CLI -> Gemini -> Adaptive Quant ML
- * GEMINI -> Gemini -> Adaptive Quant ML
- * QUANT -> Adaptive Quant ML (0 quota)
- */
+/** Bounded provider attempts with a deterministic fallback for the simulation. */
 export class TradingBrainChain {
   private readonly gemini: ITradingBrainStrategy;
   private readonly codex: ITradingBrainStrategy;
@@ -21,7 +16,8 @@ export class TradingBrainChain {
   constructor(
     gemini: ITradingBrainStrategy = new GeminiBrainStrategy(),
     codex: ITradingBrainStrategy = new CodexBrainStrategy(),
-    quant: ITradingBrainStrategy = new QuantBrainStrategy()
+    quant: ITradingBrainStrategy = new QuantBrainStrategy(),
+    private readonly openai: ITradingBrainStrategy = new OpenAiBrainStrategy()
   ) {
     this.gemini = gemini;
     this.codex = codex;
@@ -30,10 +26,9 @@ export class TradingBrainChain {
 
   private resolveOrder(pref: PreferredBrain): ITradingBrainStrategy[] {
     if (pref === "QUANT") return [this.quant];
-    if (pref === "GEMINI") return [this.gemini, this.quant];
-    if (pref === "CODEX") return [this.codex, this.gemini, this.quant];
-    // AUTO: try Gemini (cloud/local), then local Codex CLI, then Adaptive Quant
-    return [this.gemini, this.codex, this.quant];
+    if (pref === "GEMINI") return [this.gemini, this.openai, this.quant];
+    if (pref === "CODEX") return [this.codex, this.gemini, this.openai, this.quant];
+    return [this.gemini, this.openai, this.codex, this.quant];
   }
 
   async execute(
@@ -45,7 +40,11 @@ export class TradingBrainChain {
     for (const strategy of chain) {
       if (!strategy.isAvailable(ctx)) continue;
       try {
-        const res = await strategy.deliberate(ctx);
+        const remaining = ctx.deadlineAtMs === undefined ? 0 : ctx.deadlineAtMs - Date.now();
+        const reserve = strategy === this.gemini && remaining >= 6_000 && this.openai.isAvailable(ctx)
+          ? Math.min(7_500, Math.floor(remaining / 3)) : 0;
+        const providerContext = reserve ? { ...ctx, deadlineAtMs: ctx.deadlineAtMs! - reserve } : ctx;
+        const res = await strategy.deliberate(providerContext);
         if (res) {
           if (fallbacks.length) {
             res.output.self_critique = `${res.output.self_critique} | ${fallbacks.join(" · ")}`.slice(0, 2900);

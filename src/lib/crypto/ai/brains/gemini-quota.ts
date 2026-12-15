@@ -6,12 +6,17 @@ const STATE_KEY = "gemini_availability";
 const MINUTE = 60_000;
 const PACIFIC_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", dateStyle: "short" });
 
-interface GeminiAvailability {
+export interface GeminiAvailability {
   keyId: string;
   projectPause?: Pause;
   modelPauses: Record<string, Pause>;
   workingModels: Partial<Record<"text" | "json", string>>;
   catalog?: { models: string[]; expiresAt: number };
+  premiumRequests?: { day: string; lastAt: number; counts: Record<string, number> };
+}
+
+export function geminiQuotaDay(now: number): string {
+  return PACIFIC_DAY.format(now);
 }
 
 export function geminiKeyId(apiKey: string): string {

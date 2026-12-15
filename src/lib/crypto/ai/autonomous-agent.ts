@@ -17,6 +17,7 @@ import {
 import { AutonomousCycleReport, AutonomousProgressEvent } from "./brains/types";
 import { PreferredBrain, TradingBrainChain } from "./brains/brain-chain";
 import { GeminiBrainStrategy } from "./brains/gemini-brain";
+import { OpenAiBrainStrategy } from "./brains/openai-brain";
 import { buildOptimizedAiDossier } from "./dossier-builder";
 import { insertAiAgentCycle, recordCycleMlExperiences } from "./cycle-repo";
 import {
@@ -129,9 +130,13 @@ export async function runAutonomousAiTradingCycle(
   emit("dossier_ready", `Dossier IA prêt (${stats.candidatesAnalyzed} leaders / ${quotes.length} cryptos, ${stats.orderbooksFetched} carnets)...`, 66);
 
   const cfgModel = db.prepare("SELECT value FROM crypto_config WHERE key = 'codex_model'").get() as { value: string } | undefined;
-  const brainChain = options.brainChain ?? new TradingBrainChain(new GeminiBrainStrategy(db));
+  const brainChain = options.brainChain ?? new TradingBrainChain(new GeminiBrainStrategy(db), undefined, undefined, new OpenAiBrainStrategy(db));
+  const priorityAnalysis = blackSwanShock.severity !== "NONE" || Math.abs(btcReturn15m) >= 1.5 ||
+    rankedSignals.some((signal) => (signal.action === "BUY_BREAKOUT" || signal.action === "SHORT_BREAKDOWN") &&
+      Math.max(signal.explosiveScore, signal.shortScore) >= 80 && (signal.rvol1h >= 1.5 || Math.abs(signal.return15mPct ?? 0) >= 2));
   const { output: aiOut, brainUsed } = await brainChain.execute(options.preferredBrain ?? "AUTO", {
     deadlineAtMs: Date.parse(now) + 50_000, prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
+    analysisPriority: priorityAnalysis ? "priority" : "routine",
     btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, emit,
   });
   const posDirBySym = new Map(projForAi.positions.map((p) => [p.symbol.toUpperCase(), p.direction]));
