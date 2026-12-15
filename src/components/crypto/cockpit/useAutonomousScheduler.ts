@@ -51,7 +51,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
             setBrainMode(ad.controlState.brain);
           }
           if (typeof ad.controlState.cadenceMin === "number") setAiCadenceMin(ad.controlState.cadenceMin);
-          if (ad.controlState.lastRunAt) setLastRunAtIso(ad.controlState.lastRunAt);
+          setLastRunAtIso(ad.controlState.lastRunAt ?? null);
         }
         if (Array.isArray(ad.lastSignals) && ad.lastSignals.length > 0) {
           setSignals(ad.lastSignals);
@@ -156,7 +156,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
   }, [fetchLive]);
 
   useEffect(() => {
-    if (!autoPilotOn) {
+    if (!autoPilotOn || (cloudConfigured && !lastRunAtIso)) {
       setCountdownSec(null);
       return;
     }
@@ -179,7 +179,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
   return {
     live, signals, lastActions, aiCycles, mlSummary, quantMetrics,
     brainMode, setBrainMode, aiCadenceMin, setAiCadenceMin,
-    autoPilotOn, setAutoPilotOn, cloudConfigured, countdownSec,
+    autoPilotOn, setAutoPilotOn, cloudConfigured, countdownSec, lastRunAtIso,
     busy, busyRef, autoPilotOnRef, msg, progress,
     fetchLive, runAutonomousCycle, runCycleRef, syncControlStateToServer,
   };

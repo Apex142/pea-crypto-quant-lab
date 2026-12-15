@@ -2,11 +2,12 @@
 
 import React from "react";
 import { Flame } from "lucide-react";
+import type { PaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 import { fmtUsd } from "./cockpit-utils";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 interface LivePositionsAndSignalsProps {
-  livePositions: any[];
+  livePositions: PaperPortfolioProjection["positions"];
   signals: any[];
   onOpenAsset: (assetKey: string) => void;
 }
@@ -23,18 +24,21 @@ export default function LivePositionsAndSignals({
           Positions Ouvertes en Direct ({livePositions.length} / 5 max)
         </h3>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[460px] text-xs">
+          <table className="w-full min-w-[560px] text-xs">
             <thead className="text-slate-500">
               <tr>
                 <th className="py-1.5 text-left">Crypto</th>
                 <th className="text-right">Entrée</th>
+                <th scope="col" className="whitespace-nowrap px-2 text-right" title="Montant à l’entrée de la quantité encore ouverte, hors frais">
+                  Montant engagé
+                </th>
                 <th className="text-right">Prix Live</th>
                 <th className="text-right">Profit Live</th>
                 <th className="text-right">Stop Suiveur 4h</th>
               </tr>
             </thead>
             <tbody>
-              {livePositions.map((p: any) => (
+              {livePositions.map((p) => (
                 <tr
                   key={p.assetKey}
                   onClick={() => onOpenAsset(p.assetKey)}
@@ -51,6 +55,9 @@ export default function LivePositionsAndSignals({
                     {p.symbol} <span className="font-normal text-slate-400">({p.weightPct} %)</span>
                   </td>
                   <td className="whitespace-nowrap text-right text-slate-400">{fmtUsd(p.avgEntryPriceUsd)}</td>
+                  <td className="whitespace-nowrap px-2 text-right font-semibold tabular-nums text-slate-100">
+                    {fmtUsd(p.costBasisUsd ?? p.qty * p.avgEntryPriceUsd)}
+                  </td>
                   <td className="whitespace-nowrap text-right text-slate-100">{fmtUsd(p.lastPriceUsd)}</td>
                   <td className={`whitespace-nowrap text-right font-bold ${p.unrealizedPnlUsd >= 0 ? "text-emerald-300" : "text-red-300"}`}>
                     {p.unrealizedPnlUsd >= 0 ? "+" : ""}
@@ -62,7 +69,7 @@ export default function LivePositionsAndSignals({
               ))}
               {livePositions.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-slate-500">
+                  <td colSpan={6} className="py-6 text-center text-slate-500">
                     100 % en cash virtuel. L&apos;Agent Autonome surveille les cassures 4h, pullbacks VWAP/RSI et opportunités SHORT 1×.
                   </td>
                 </tr>

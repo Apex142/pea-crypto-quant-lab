@@ -13,7 +13,7 @@ import {
   VolumeX,
   Zap,
 } from "lucide-react";
-import { BrainMode, CycleProgressState, fmtCountdown, fmtUsd, LiveBannerAlert } from "./cockpit-utils";
+import { BrainMode, CycleProgressState, fmtCountdown, fmtLocalTime, fmtUsd, LiveBannerAlert } from "./cockpit-utils";
 import { LiveAlertBar, LiveCycleProgressBox, LivePriceTape } from "./LiveTapeAndProgress";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -35,6 +35,7 @@ interface LiveEquityBannerProps {
   autoPilotOn: boolean;
   cloudConfigured: boolean;
   countdownSec: number | null;
+  lastRunAtIso: string | null;
   busy: string | null;
   soundOn: boolean;
   onToggleSound: () => void;
@@ -51,6 +52,11 @@ export default function LiveEquityBanner(p: LiveEquityBannerProps) {
   const isUp = p.profitUsd >= 0;
   const isLiveProfit = p.profitUsd >= 0.005;
   const isLiveLoss = p.profitUsd <= -0.005;
+  const cycleStatus = !p.autoPilotOn ? null
+    : p.busy === "cycle" ? "Cycle IA en cours"
+    : p.cloudConfigured && p.countdownSec === null ? "En attente du premier cycle cloud"
+    : p.cloudConfigured && p.countdownSec === 0 ? "Échéance passée · en attente du cron"
+    : p.countdownSec !== null ? `Cycle IA attendu dans ${fmtCountdown(p.countdownSec)}` : null;
 
   return (
     <div
@@ -70,11 +76,12 @@ export default function LiveEquityBanner(p: LiveEquityBannerProps) {
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
             <span className={`inline-block h-2 w-2 rounded-full ${p.priceFeed === "websocket" ? "animate-ping bg-emerald-400" : "bg-amber-400"}`} />
             {p.priceFeed === "websocket" ? "Cours Binance en direct" : p.priceFeed === "rest" ? "Cours Binance actualisés toutes les 5 s" : "Reconnexion aux cours Binance…"}
-            {p.autoPilotOn && p.countdownSec !== null && (
+            {cycleStatus && (
               <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-0.5 text-[10px] font-bold text-fuchsia-200 normal-case">
-                <Clock className="h-3 w-3" /> Prochain cycle IA : {fmtCountdown(p.countdownSec)}
+                <Clock className="h-3 w-3" /> {cycleStatus}
               </span>
             )}
+            {p.lastRunAtIso && <span className="normal-case">Dernier cycle terminé à {fmtLocalTime(p.lastRunAtIso)}</span>}
           </div>
           <div className="mt-2 flex flex-wrap items-baseline gap-2.5 sm:gap-4">
             <span className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white">

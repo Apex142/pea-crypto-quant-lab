@@ -28,6 +28,7 @@ export interface PaperPortfolioProjection {
     qty: number;
     qtyAtomic: string;
     avgEntryPriceUsd: number;
+    costBasisUsd?: number;
     lastPriceUsd: number;
     marketValueUsd: number;
     unrealizedPnlUsd: number;
@@ -110,6 +111,7 @@ export function getPaperPortfolioProjection(
         qty,
         qtyAtomic: r.qty_atomic,
         avgEntryPriceUsd: Number(r.avg_entry_price_usd.toPrecision(6)),
+        costBasisUsd: costVal,
         lastPriceUsd: Number(lastP.toPrecision(6)),
         marketValueUsd: Number(mktVal.toFixed(2)),
         unrealizedPnlUsd: Number(uPnl.toFixed(2)),

@@ -133,6 +133,7 @@ export default function LiveProfitCockpit({ onOpenAsset, onRefreshGlobal }: Live
         autoPilotOn={sched.autoPilotOn}
         cloudConfigured={sched.cloudConfigured}
         countdownSec={sched.countdownSec}
+        lastRunAtIso={sched.lastRunAtIso}
         busy={sched.busy}
         soundOn={soundOn}
         onToggleSound={() => setSoundOn((s) => !s)}
