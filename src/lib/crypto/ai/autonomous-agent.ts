@@ -16,6 +16,7 @@ import {
 } from "../execution/live-autopilot";
 import { AutonomousCycleReport, AutonomousProgressEvent } from "./brains/types";
 import { PreferredBrain, TradingBrainChain } from "./brains/brain-chain";
+import { GeminiBrainStrategy } from "./brains/gemini-brain";
 import { buildOptimizedAiDossier } from "./dossier-builder";
 import { insertAiAgentCycle, recordCycleMlExperiences } from "./cycle-repo";
 import {
@@ -128,7 +129,7 @@ export async function runAutonomousAiTradingCycle(
   emit("dossier_ready", `Dossier IA prêt (${stats.candidatesAnalyzed} leaders / ${quotes.length} cryptos, ${stats.orderbooksFetched} carnets)...`, 66);
 
   const cfgModel = db.prepare("SELECT value FROM crypto_config WHERE key = 'codex_model'").get() as { value: string } | undefined;
-  const brainChain = options.brainChain ?? new TradingBrainChain();
+  const brainChain = options.brainChain ?? new TradingBrainChain(new GeminiBrainStrategy(db));
   const { output: aiOut, brainUsed } = await brainChain.execute(options.preferredBrain ?? "AUTO", {
     deadlineAtMs: Date.parse(now) + 50_000, prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
     btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, emit,

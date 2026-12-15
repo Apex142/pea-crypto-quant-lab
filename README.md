@@ -56,7 +56,8 @@ npm run build     # Build de production Next.js
    - Les tables `crypto_sim_snapshots`, `crypto_cloud_cycles` et `crypto_cloud_orders` sont créées automatiquement au premier appel.
 3. **Ajouter les variables d'environnement** (voir `.env.example`) :
    - `DATABASE_URL` (ou `POSTGRES_URL`) : URL `postgresql://...` Neon ou Supabase.
-   - `GEMINI_API_KEY` : clé Google AI Studio pour le cerveau IA cloud (optionnel ; repli quantitatif si absente). Les quotas et coûts dépendent du compte et du modèle.
+   - `GEMINI_API_KEY` : clé Google AI Studio facultative. Le mode Auto privilégie les modèles Flash-Lite stables. `GEMINI_MODEL` permet de choisir le premier modèle à essayer.
+   - Gemini (HTTP 429) : le modèle ou le projet est mis en pause jusqu’au prochain essai autorisé. Le cycle essaie un modèle disponible, puis le moteur Quant si nécessaire sur Vercel. Les quotas du projet sont consultables dans [Google AI Studio](https://aistudio.google.com/rate-limit).
    - `CRON_SECRET` : secret aléatoire pour sécuriser `/api/crypto/cron`.
 4. **Configurer le déclencheur externe** : `vercel.json` fournit un déclenchement quotidien à **08:00 UTC**, et non toutes les 15 minutes. Le workflow `.github/workflows/autonomous-cron.yml` appelle `/api/crypto/cron` aux minutes **07, 22, 37 et 52** de chaque heure. Configurer `VERCEL_APP_URL` et `CRON_SECRET` dans les secrets GitHub et activer le workflow pour cette cadence. Les exécutions planifiées peuvent être retardées par le fournisseur.
 5. **Cadence et protection** : la cadence choisie dans l'interface est un intervalle demandé, elle ne crée pas de déclencheur cloud. Les alertes WebSocket dépendent d'un navigateur ouvert. Le navigateur n'exécute pas la boucle planifiée locale lorsque Postgres cloud est configuré.

@@ -60,6 +60,7 @@ ${safeUserMsg}
       try {
         const res = await generateWithActiveGemini({
           apiKey: geminiKey,
+          quotaDb: db,
           prompt,
           temperature: 0.4,
           maxOutputTokens: 200,

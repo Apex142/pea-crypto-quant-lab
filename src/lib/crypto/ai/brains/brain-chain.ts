@@ -2,6 +2,7 @@ import { BrainExecutionContext, AutonomousDecisionOutput, ITradingBrainStrategy 
 import { GeminiBrainStrategy } from "./gemini-brain";
 import { CodexBrainStrategy } from "./codex-brain";
 import { QuantBrainStrategy } from "./quant-brain";
+import { GeminiPausedError } from "./gemini-quota";
 
 export type PreferredBrain = "AUTO" | "CODEX" | "GEMINI" | "QUANT";
 
@@ -40,21 +41,22 @@ export class TradingBrainChain {
     ctx: BrainExecutionContext
   ): Promise<{ output: AutonomousDecisionOutput; brainUsed: string }> {
     const chain = this.resolveOrder(pref);
-    let lastFallbackNote = "";
+    const fallbacks: string[] = [];
     for (const strategy of chain) {
       if (!strategy.isAvailable(ctx)) continue;
       try {
         const res = await strategy.deliberate(ctx);
         if (res) {
-          if (strategy.id === "QUANT" && lastFallbackNote) {
-            res.output.self_critique = `${res.output.self_critique} | Info repli : ${lastFallbackNote}`.slice(0, 2900);
+          if (fallbacks.length) {
+            res.output.self_critique = `${res.output.self_critique} | ${fallbacks.join(" · ")}`.slice(0, 2900);
           }
           return res;
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message.slice(0, 160) : "erreur";
-        lastFallbackNote = `${strategy.id}: ${msg}`;
-        ctx.emit("ai_fallback", `${strategy.id} indisponible (${msg}) → repli suivant.`, 84);
+        const note = err instanceof GeminiPausedError ? msg : `${strategy.id} indisponible (${msg})`;
+        fallbacks.push(note);
+        ctx.emit("ai_fallback", `${note.replace(/\.$/, "")} → moteur de secours.`, 84);
       }
     }
     const fallback = await this.quant.deliberate(ctx);

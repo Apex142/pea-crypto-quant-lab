@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GeminiBrainStrategy, parseGeminiDecision } from "../src/lib/crypto/ai/brains/gemini-brain";
-import { invalidateGeminiModelCache } from "../src/lib/crypto/ai/brains/gemini-discovery";
+import { generateWithActiveGemini, invalidateGeminiModelCache } from "../src/lib/crypto/ai/brains/gemini-discovery";
+import { readGeminiAvailability } from "../src/lib/crypto/ai/brains/gemini-quota";
+import { openCryptoDatabase } from "../src/lib/crypto/db/client";
 import { TradingBrainChain } from "../src/lib/crypto/ai/brains/brain-chain";
 import { BrainExecutionContext } from "../src/lib/crypto/ai/brains/types";
 import { autonomousCountdownSec, nextAutonomousRunAt, patchAutonomousControl } from "../src/components/crypto/cockpit/autonomous-schedule";
@@ -75,6 +77,77 @@ describe("Gemini decision contract", () => {
     const fetch = vi.spyOn(globalThis, "fetch");
     expect(await new GeminiBrainStrategy().deliberate({ ...context, deadlineAtMs: Date.now() - 1 })).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Persistent Gemini quota recovery", () => {
+  const key = "test-gemini-quota";
+  const at = new Date("2026-12-15T10:25:31Z");
+  const result = () => Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(valid) }] } }] });
+  const catalog = () => Response.json({ models: ["gemini-3.8-flash", "gemini-3.5-flash-lite"].map((model) => ({
+    name: `models/${model}`, supportedGenerationMethods: ["generateContent"],
+  })) });
+
+  it("tries a healthy model and remembers a daily per-model limit across instances", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(at);
+    vi.stubEnv("GEMINI_MODEL", "gemini-3.8-flash");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(String(input)).not.toContain(key);
+      expect(new Headers(init?.headers).get("x-goog-api-key")).toBe(key);
+      if (String(input).includes("/models?")) return catalog();
+      if (String(input).includes("gemini-3.8-flash:")) {
+        return Response.json({ error: { details: [
+          { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [
+            { quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaDimensions: { model: "gemini-3.8-flash" } },
+          ] },
+          { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "30s" },
+        ] } }, { status: 429 });
+      }
+      return result();
+    });
+    const db = openCryptoDatabase(":memory:");
+    try {
+      const request = { apiKey: key, prompt: "Test", jsonMode: true, quotaDb: db };
+      await expect(generateWithActiveGemini(request)).resolves.toMatchObject({ modelUsed: "gemini-3.5-flash-lite" });
+      expect(readGeminiAvailability(key, db).modelPauses["gemini-3.8-flash"].until).toBe(Date.parse("2026-12-16T08:00:00Z"));
+      invalidateGeminiModelCache();
+      fetch.mockClear();
+      await expect(generateWithActiveGemini(request)).resolves.toMatchObject({ modelUsed: "gemini-3.5-flash-lite" });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(String(fetch.mock.calls[0][0])).toContain("gemini-3.5-flash-lite:");
+      expect(readGeminiAvailability("another-project-key", db).modelPauses).toEqual({});
+    } finally { db.close(); }
+  });
+
+  it("hands a project-wide limit off to Quant immediately and resumes after Retry-After", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(at);
+    vi.stubEnv("GEMINI_MODEL", "");
+    vi.stubEnv("GEMINI_API_KEY", key);
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/models?")) return catalog();
+      if (Date.now() >= at.getTime() + 120_000) return result();
+      return Response.json({ error: { details: [
+        { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerMinutePerProject" }] },
+        { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "30s" },
+      ] } }, { status: 429, headers: { "Retry-After": "120" } });
+    });
+    const db = openCryptoDatabase(":memory:");
+    try {
+      const execute = () => new TradingBrainChain(new GeminiBrainStrategy(db)).execute("GEMINI", context);
+      const fallback = await execute();
+      expect(fallback.brainUsed).toBe("QUANT_ADAPTATIF_ML");
+      expect(fallback.output.self_critique).toContain("HTTP 429");
+      expect(fallback.output.self_critique).toContain("11:27:31");
+      expect(fetch).toHaveBeenCalledTimes(2);
+      invalidateGeminiModelCache();
+      await expect(execute()).resolves.toMatchObject({ brainUsed: "QUANT_ADAPTATIF_ML" });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(120_000);
+      await expect(execute()).resolves.toMatchObject({ brainUsed: "GEMINI_GEMINI-3.5-FLASH-LITE" });
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally { db.close(); }
   });
 });
 

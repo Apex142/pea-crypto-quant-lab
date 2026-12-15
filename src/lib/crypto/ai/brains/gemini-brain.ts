@@ -1,3 +1,4 @@
+import type Database from "better-sqlite3";
 import {
   AutonomousDecisionOutput,
   AutonomousDecisionSchema,
@@ -36,6 +37,8 @@ export function parseGeminiDecision(text: string): AutonomousDecisionOutput {
 export class GeminiBrainStrategy implements ITradingBrainStrategy {
   readonly id = "GEMINI";
 
+  constructor(private readonly quotaDb?: Database.Database) {}
+
   isAvailable(): boolean {
     return Boolean(process.env.GEMINI_API_KEY?.trim());
   }
@@ -46,12 +49,14 @@ export class GeminiBrainStrategy implements ITradingBrainStrategy {
     const remainingMs = ctx.deadlineAtMs === undefined ? Infinity : ctx.deadlineAtMs - Date.now();
     if (remainingMs < 2_000) return null;
 
-    ctx.emit("ai_think", "Délibération Gemini (découverte auto du meilleur modèle actif)...", 72);
+    ctx.emit("ai_think", "Sélection d’un modèle Gemini disponible…", 72);
     const { text, modelUsed } = await generateWithActiveGemini({
       apiKey,
       prompt: ctx.prompt,
       jsonMode: true,
       responseJsonSchema: AUTONOMOUS_JSON_SCHEMA,
+      quotaDb: this.quotaDb,
+      validateText: parseGeminiDecision,
       temperature: 0.2,
       timeoutMs: process.env.VERCEL === "1" ? 9_000 : 18_000,
       totalBudgetMs: Math.min(remainingMs, process.env.VERCEL === "1" ? 14_500 : 28_000),

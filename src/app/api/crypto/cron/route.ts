@@ -78,14 +78,7 @@ async function GETHandler(req: Request) {
       }
     }
 
-    const preferredBrain =
-      control.brain === "QUANT" || control.brain === "CODEX" || control.brain === "GEMINI"
-        ? control.brain
-        : process.env.GEMINI_API_KEY?.trim()
-        ? "GEMINI"
-        : "AUTO";
-
-    const report = await runAutonomousAiTradingCycle(db, { preferredBrain });
+    const report = await runAutonomousAiTradingCycle(db, { preferredBrain: control.brain });
     const nowIso = new Date().toISOString();
     const updatedControl = setAutonomousControlState(db, {
       lastRunAt: nowIso,
