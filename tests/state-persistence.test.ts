@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   directory: "", cryptoPath: "", peaPath: "", crypto: null as any, pea: null as any,
   openCrypto: null as any, remote: {} as Record<string, any>, draft: {} as Record<string, any>,
   sql: [] as string[], release: vi.fn(),
+  quota: false, snapshotTransfers: 0,
 }));
 
 async function query(sql: string, args: any[] = []) {
@@ -39,18 +40,27 @@ async function query(sql: string, args: any[] = []) {
   return { rows: [] };
 }
 
-vi.mock("../src/lib/crypto/db/pg-pool", () => ({
-  getPgPool: () => state.cloud ? {
-    query: (sql: string) => sql.startsWith("SELECT sqlite_gzip")
-      ? Promise.resolve({ rows: state.remote.crypto ? [state.remote.crypto] : [] })
-      : query(sql),
+vi.mock("../src/lib/crypto/db/pg-pool", () => {
+  const pool = {
+    query: async (sql: string, args: string[] = []) => {
+      if (!sql.startsWith("SELECT CASE WHEN updated_at")) return query(sql, args);
+      if (state.quota) throw Object.assign(new Error("Your account or project has exceeded the quota."), { code: "53000" });
+      const row = state.remote.crypto;
+      if (!row) return { rows: [] };
+      const cached = args[0] === row.revision;
+      if (!cached) state.snapshotTransfers++;
+      return { rows: [{ ...row, version: row.revision, sqlite_gzip: cached ? null : row.sqlite_gzip }] };
+    },
     connect: async () => ({ query, release: state.release }),
-  } : null,
-  ensurePgTables: async () => undefined,
-  resolvePostgresEnv: () => state.cloud ? { envKey: "DATABASE_URL", url: "postgresql://test.invalid/db" } : null,
-  getPostgresUrl: () => null,
-  isCloudPostgresConfigured: () => state.cloud,
-}));
+  };
+  return {
+    getPgPool: () => state.cloud ? pool : null,
+    ensurePgTables: async () => undefined,
+    resolvePostgresEnv: () => state.cloud ? { envKey: "DATABASE_URL", url: "postgresql://test.invalid/db" } : null,
+    getPostgresUrl: () => null,
+    isCloudPostgresConfigured: () => state.cloud,
+  };
+});
 vi.mock("../src/lib/crypto/db/client", async (original) => ({
   ...await original<typeof import("../src/lib/crypto/db/client")>(),
   getCryptoDbPath: () => state.cryptoPath,
@@ -67,7 +77,7 @@ beforeEach(async () => {
   vi.resetModules();
   vi.stubEnv("VERCEL", ""); vi.stubEnv("AWS_LAMBDA_FUNCTION_NAME", "");
   Object.assign(state, { cloud: true, failCommit: false, failHydrate: false, failSave: false, locked: true,
-    remote: {}, draft: {}, sql: [], crypto: null, pea: null });
+    remote: {}, draft: {}, sql: [], crypto: null, pea: null, quota: false, snapshotTransfers: 0 });
   state.release.mockClear();
   state.directory = fs.mkdtempSync(path.join(os.tmpdir(), "quant-state-test-"));
   state.cryptoPath = path.join(state.directory, "crypto.db");
@@ -185,6 +195,7 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
 
   it("serves the last committed status while a cycle's newer snapshot is still uncommitted", async () => {
     const { GET } = await import("../src/app/api/crypto/autonomous/route");
+    const { GET: getDashboard } = await import("../src/app/api/crypto/state/route");
     const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
     const { getCryptoDb } = await import("../src/lib/crypto/db/client");
     const { persistCryptoDbToCloud } = await import("../src/lib/crypto/db/cloud-sync");
@@ -201,16 +212,44 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
       await paused;
     });
     const status = () => GET(new Request("https://example.test/api/crypto/autonomous"));
+    const dashboard = () => getDashboard(new Request("https://example.test/api/crypto/state"));
     try {
       await Promise.race([ready, cycle]);
       const during = await status();
       expect(during.status).toBe(200);
       expect(await during.json()).toMatchObject({ controlState: { brain: "AUTO" } });
+      const page = await dashboard();
+      expect(page.status).toBe(200);
+      expect((await page.json()).config.autonomous_brain).toBeUndefined();
+      expect(state.snapshotTransfers).toBe(1);
     } finally {
       resume();
       await cycle;
     }
     expect(await (await status()).json()).toMatchObject({ controlState: { brain: "QUANT" } });
+    expect(await (await dashboard()).json()).toMatchObject({ config: { autonomous_brain: "QUANT" } });
+    expect(state.snapshotTransfers).toBe(2);
+  });
+
+  it("reports quota suspension without falling back to a local balance", async () => {
+    const { GET } = await import("../src/app/api/crypto/state/route");
+    state.quota = true;
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const result = await GET(new Request("https://example.test/api/crypto/state"));
+      expect(result.status).toBe(503);
+      expect(await result.json()).toEqual({ error: expect.stringContaining("quota"), code: "STORAGE_QUOTA" });
+      expect(state.remote.crypto.revision).toBe("1");
+    } finally { log.mockRestore(); }
+  });
+
+  it("keeps live refresh=0 polling from saving an unchanged portfolio", async () => {
+    const { GET } = await import("../src/app/api/crypto/live/route");
+    const poll = () => GET(new Request("https://example.test/api/crypto/live?refresh=0"));
+    expect((await poll()).status).toBe(200);
+    expect(state.remote.crypto.revision).toBe("2");
+    expect((await poll()).status).toBe(200);
+    expect(state.remote.crypto.revision).toBe("2");
   });
 
   it("rejects concurrent access and never hydrates a DB while its first writer runs", async () => {

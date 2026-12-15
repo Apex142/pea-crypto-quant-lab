@@ -1,15 +1,12 @@
-import { withCryptoRoute } from "@/lib/crypto/db/state-session";
+import { withCommittedCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
-import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
+import type Database from "better-sqlite3";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 
 export const dynamic = "force-dynamic";
 
-async function GETHandler() {
+function GETHandler(db: Database.Database) {
   try {
-    await hydrateCryptoDbFromCloud();
-    const db = getCryptoDb();
     const cfgRows = db.prepare("SELECT key, value FROM crypto_config").all() as Array<{ key: string; value: string }>;
     const config: Record<string, string> = {};
     for (const r of cfgRows) config[r.key] = r.value;
@@ -65,4 +62,4 @@ async function GETHandler() {
   }
 }
 
-export const GET = withCryptoRoute(GETHandler, false);
+export const GET = withCommittedCryptoRoute(GETHandler);

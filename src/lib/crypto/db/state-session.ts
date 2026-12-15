@@ -1,7 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { NextResponse } from "next/server";
+import type Database from "better-sqlite3";
 import { withStateLock, getStateContext, StateBusyError, StateResponseError, assertStateResult } from "../../db/state-lock";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud, invalidateCryptoHydration } from "./cloud-sync";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud, invalidateCryptoHydration, isCloudPostgresConfigured } from "./cloud-sync";
+import { readCommittedCryptoSnapshot } from "./committed-snapshot";
 import { getCryptoDb, getCryptoDbPath, resetCachedCryptoDbConnection } from "./client";
 import { prepareStateRecovery } from "../../db/state-recovery";
 
@@ -49,6 +51,24 @@ export function withCryptoRoute<T extends Request>(handler: (req: T) => Promise<
         }
         return NextResponse.json({ error: "État crypto indisponible, réessaie sans réinitialiser le portefeuille." }, { status: 503 });
       }
+    }
+  };
+}
+
+export function withCommittedCryptoRoute(read: (db: Database.Database, updatedAt: string | null) => Response) {
+  const local = withCryptoRoute(async () => read(getCryptoDb(), null));
+  return async (req: Request): Promise<Response> => {
+    if (!isCloudPostgresConfigured()) return local(req);
+    try {
+      return await readCommittedCryptoSnapshot(read);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const quotaReached = code === "53000" && error instanceof Error && /\bquota\b/i.test(error.message);
+      console.error("[crypto] Lecture du portefeuille impossible.", typeof code === "string" ? code : "");
+      return NextResponse.json(quotaReached
+        ? { error: "Le stockage cloud a atteint son quota. Le portefeuille sera de nouveau accessible quand la base sera réactivée.", code: "STORAGE_QUOTA" }
+        : { error: "Le portefeuille crypto est temporairement indisponible. Réessaie dans quelques secondes." },
+      { status: 503 });
     }
   };
 }

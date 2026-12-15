@@ -169,6 +169,7 @@ function Metric({ label, value, hint, tone }: { label: string; value: string; hi
 
 export default function CryptoTradingApp() {
   const [state, setState] = useState<CryptoState | null>(null);
+  const [stateError, setStateError] = useState<{ message: string; needsLogin?: boolean } | null>(null);
   const [viewMode, setViewMode] = useState<"simple" | "expert">("simple");
   const [tab, setTab] = useState<TabId>("live");
   const [busy, setBusy] = useState<string | null>(null);
@@ -214,13 +215,30 @@ export default function CryptoTradingApp() {
   };
 
   const fetchState = useCallback(async () => {
+    setStateError(null);
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 20_000);
     try {
-      const res = await fetch("/api/crypto/state", { cache: "no-store" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Erreur état crypto");
+      const res = await fetch("/api/crypto/state", { cache: "no-store", signal: request.signal });
+      if (res.status === 401) {
+        const message = "La session a expiré. Recharge la page pour te reconnecter.";
+        setStateError({ message, needsLogin: true });
+        showToast("err", message);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.mode !== "SIMULATION_ONLY") {
+        throw new Error(data?.error || "Le portefeuille crypto est temporairement indisponible.");
+      }
       setState(data as CryptoState);
     } catch (e) {
-      showToast("err", e instanceof Error ? e.message : "Erreur");
+      const message = request.signal.aborted
+        ? "Le serveur met trop de temps à répondre. Réessaie dans quelques instants."
+        : e instanceof Error ? e.message : "Impossible de charger le portefeuille crypto.";
+      setStateError({ message });
+      showToast("err", message);
+    } finally {
+      clearTimeout(timeout);
     }
   }, []);
 
@@ -462,7 +480,19 @@ export default function CryptoTradingApp() {
   };
 
   if (!state) {
-    return <div className="mx-auto max-w-7xl px-4 py-10 text-sm text-slate-400">Chargement du mode Trading (simulation)…</div>;
+    return (
+      <div className="mx-auto max-w-7xl space-y-3 px-4 py-10 text-sm text-slate-300">
+        {stateError ? (
+          <>
+            <p role="alert">{stateError.message}</p>
+            <button type="button" className="rounded border border-slate-600 px-3 py-1.5 hover:bg-slate-800"
+              onClick={() => stateError.needsLogin ? window.location.reload() : void fetchState()}>
+              {stateError.needsLogin ? "Se reconnecter" : "Réessayer"}
+            </button>
+          </>
+        ) : <p role="status">Chargement du mode Trading (simulation)…</p>}
+      </div>
+    );
   }
 
   const selected = state.watchlist.find((w) => w.assetKey === selectedKey) ?? state.watchlist[0];

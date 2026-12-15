@@ -1,8 +1,7 @@
-import { withCryptoRoute, withCryptoState } from "@/lib/crypto/db/state-session";
+import { withCommittedCryptoRoute, withCryptoRoute, withCryptoState } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import type Database from "better-sqlite3";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { readCommittedCryptoSnapshot } from "@/lib/crypto/db/committed-snapshot";
 import {
   getCloudSyncDiagnostics,
   resolvePostgresEnv,
@@ -48,19 +47,9 @@ function autonomousStatus(db: Database.Database, cloudSync = getCloudSyncDiagnos
   });
 }
 
-const getLocalStatus = withCryptoRoute(async () => autonomousStatus(getCryptoDb()));
-
-export async function GET(req: Request) {
-  if (!resolvePostgresEnv()) return getLocalStatus(req);
-  try {
-    return await readCommittedCryptoSnapshot((db, lastHydratedUpdatedAt) =>
-      autonomousStatus(db, { ...getCloudSyncDiagnostics(), lastHydratedUpdatedAt, lastError: null }),
-    );
-  } catch (error) {
-    console.error("[crypto/autonomous] Lecture du snapshot impossible.", error instanceof Error ? error.name : "");
-    return NextResponse.json({ error: "État crypto indisponible. Réessaie dans quelques secondes." }, { status: 503 });
-  }
-}
+export const GET = withCommittedCryptoRoute((db, lastHydratedUpdatedAt) =>
+  autonomousStatus(db, { ...getCloudSyncDiagnostics(), lastHydratedUpdatedAt, lastError: null }),
+);
 
 async function PATCHHandler(req: Request) {
   try {

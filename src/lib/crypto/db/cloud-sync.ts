@@ -22,11 +22,14 @@ export async function hydrateCryptoDbFromCloud(): Promise<{ hydrated: boolean; p
   try {
     await ensurePgTables(pool);
     const query = getStateContext("crypto")?.client ?? pool;
-    const result = await query.query<{ revision: string; updated_at: Date; sqlite_gzip: Buffer }>(
-      "SELECT revision::text, updated_at, sqlite_gzip FROM crypto_sim_snapshots WHERE id='primary'");
+    const cachedRevision = fs.existsSync(getCryptoDbPath()) ? lastHydratedRevision : null;
+    const result = await query.query<{ revision: string; updated_at: Date; sqlite_gzip: Buffer | null }>(
+      `SELECT revision::text, updated_at, CASE WHEN revision::text = $1 THEN NULL ELSE sqlite_gzip END AS sqlite_gzip
+       FROM crypto_sim_snapshots WHERE id='primary'`, [cachedRevision]);
     const row = result.rows[0];
     if (!row) { lastHydratedRevision = "0"; return { hydrated: false, provider: "postgres_empty_init" }; }
-    if (row.revision === lastHydratedRevision && fs.existsSync(getCryptoDbPath())) return { hydrated: false, provider: "postgres_up_to_date" };
+    if (!row.sqlite_gzip && cachedRevision === row.revision) return { hydrated: false, provider: "postgres_up_to_date" };
+    if (!row.sqlite_gzip) throw new Error("Copie du portefeuille indisponible.");
     installDatabaseSnapshot(getCryptoDbPath(), row.sqlite_gzip, resetCachedCryptoDbConnection);
     lastHydratedRevision = row.revision;
     lastHydratedUpdatedAt = new Date(row.updated_at).toISOString();

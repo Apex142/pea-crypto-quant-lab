@@ -5,11 +5,12 @@ let cachedPool: Pool | null = null;
 
 /**
  * Resolves Postgres connection string for Vercel Neon / Supabase integrations:
- * Checks standard keys first (POSTGRES_URL, DATABASE_URL, POSTGRES_PRISMA_URL, SUPABASE_DB_URL),
+ * Checks the application override, then standard keys (POSTGRES_URL, DATABASE_URL, POSTGRES_PRISMA_URL, SUPABASE_DB_URL),
  * then any custom-prefixed *_POSTGRES_URL or *_DATABASE_URL.
  */
 export function resolvePostgresEnv(): { url: string; envKey: string } | null {
   const priorityKeys = [
+    "APP_DATABASE_URL",
     "POSTGRES_URL",
     "DATABASE_URL",
     "POSTGRES_PRISMA_URL",
@@ -42,11 +43,18 @@ export function getPgPool(): Pool | null {
   const env = resolvePostgresEnv();
   if (!env) return null;
   if (!cachedPool) {
-    const isLocal = env.url.includes("localhost") || env.url.includes("127.0.0.1");
+    const url = new URL(env.url);
+    const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
     const allowSelfSigned = process.env.PG_SSL_ALLOW_SELF_SIGNED === "1";
+    const encodedCa = process.env.PG_SSL_CA_CERT_B64?.trim();
+    const ca = encodedCa ? Buffer.from(encodedCa, "base64").toString("utf8") : undefined;
+    if (ca) {
+      // node-postgres replaces the SSL object when these values are supplied in the URL.
+      for (const key of ["ssl", "sslmode", "sslcert", "sslkey", "sslrootcert", "uselibpqcompat"]) url.searchParams.delete(key);
+    }
     cachedPool = new Pool({
-      connectionString: env.url,
-      ssl: isLocal ? false : { rejectUnauthorized: !allowSelfSigned },
+      connectionString: ca ? url.toString() : env.url,
+      ssl: ca ? { rejectUnauthorized: true, ca } : isLocal ? false : { rejectUnauthorized: !allowSelfSigned },
       max: 3,
       idleTimeoutMillis: 15_000,
       connectionTimeoutMillis: 10_000,

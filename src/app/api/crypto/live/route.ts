@@ -1,4 +1,4 @@
-import { withCryptoRoute } from "@/lib/crypto/db/state-session";
+import { withCryptoRoute, withCryptoState } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
@@ -18,15 +18,9 @@ async function GETHandler(req: Request) {
     const url = new URL(req.url);
     const refreshPrices = url.searchParams.get("refresh") !== "0";
 
-    let quotesCount = 0;
-    if (refreshPrices) {
-      try {
-        const quotes = await refreshLiveBinanceQuotes(db);
-        quotesCount = quotes.length;
-      } catch {
-        // Offline / rate-limit fallback: still serve local state cleanly
-      }
-    }
+    const quotesCount = refreshPrices
+      ? await withCryptoState(async () => refreshLiveBinanceQuotes(db).then(quotes => quotes.length).catch(() => 0), true)
+      : 0;
 
     const portfolio = getPaperPortfolioProjection(db);
     const lastHist = db
@@ -34,7 +28,7 @@ async function GETHandler(req: Request) {
       .get() as { recorded_at: string } | undefined;
     const elapsedSec = lastHist ? (Date.now() - new Date(lastHist.recorded_at).getTime()) / 1000 : 9999;
     if (elapsedSec >= 60) {
-      recordLiveEquitySnapshot(db, portfolio, "LIVE_MARK");
+      await withCryptoState(async () => recordLiveEquitySnapshot(db, portfolio, "LIVE_MARK"), true);
     }
 
     const resetRow = db
@@ -116,6 +110,6 @@ async function POSTHandler(req: Request) {
   }
 }
 
-export const GET = withCryptoRoute(GETHandler, true);
+export const GET = withCryptoRoute(GETHandler);
 
 export const POST = withCryptoRoute(POSTHandler, true);
