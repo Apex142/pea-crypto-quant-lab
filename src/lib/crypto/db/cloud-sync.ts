@@ -30,7 +30,7 @@ export async function hydrateCryptoDbFromCloud(): Promise<{ hydrated: boolean; p
     if (!row) { lastHydratedRevision = "0"; return { hydrated: false, provider: "postgres_empty_init" }; }
     if (!row.sqlite_gzip && cachedRevision === row.revision) return { hydrated: false, provider: "postgres_up_to_date" };
     if (!row.sqlite_gzip) throw new Error("Copie du portefeuille indisponible.");
-    installDatabaseSnapshot(getCryptoDbPath(), row.sqlite_gzip, resetCachedCryptoDbConnection);
+    await installDatabaseSnapshot(getCryptoDbPath(), row.sqlite_gzip, resetCachedCryptoDbConnection);
     lastHydratedRevision = row.revision;
     lastHydratedUpdatedAt = new Date(row.updated_at).toISOString();
     lastCloudError = null;
@@ -76,14 +76,14 @@ export async function persistCryptoDbToCloud(db?: Database.Database, expectedFen
       [snapshot,proj.totalEquityUsd,proj.totalEquityUsd-proj.initialVirtualEquityUsd,proj.positions.length,lastHydratedRevision]);
     if (!saved.rows.length) throw new Error("Conflit de révision cloud : écrasement refusé.");
     // Complete mirrors, including bursts with more than five orders; no truncation.
-    const orders = activeDb.prepare("SELECT * FROM paper_orders ORDER BY id").all() as Array<Record<string, unknown>>;
+    const orders = activeDb.prepare("SELECT client_request_id,symbol,side,requested_notional_usd,executed_price_usd,fee_usd,regime_at_entry,rationale,created_at FROM paper_orders ORDER BY id").all() as Array<Record<string, unknown>>;
     await client.query(
       `INSERT INTO crypto_cloud_orders (client_request_id,symbol,side,notional_usd,executed_price_usd,fee_usd,regime,rationale,executed_at)
        SELECT client_request_id,symbol,side,requested_notional_usd,executed_price_usd,fee_usd,regime_at_entry,rationale,created_at
        FROM jsonb_to_recordset($1::jsonb) AS r(client_request_id text,symbol text,side text,requested_notional_usd float8,
        executed_price_usd float8,fee_usd float8,regime_at_entry text,rationale text,created_at timestamptz)
        ON CONFLICT(client_request_id) DO NOTHING`, [JSON.stringify(orders)]);
-    const cycles = activeDb.prepare("SELECT * FROM paper_ai_agent_cycles ORDER BY id").all();
+    const cycles = activeDb.prepare("SELECT id,run_at,brain_used,regime,orders_executed,equity_after_usd,profit_usd,profit_pct,mascot_line,market_thesis FROM paper_ai_agent_cycles ORDER BY id").all();
     await client.query(
       `INSERT INTO crypto_cloud_cycles (local_cycle_id,run_at,brain_used,regime,orders_executed,equity_after_usd,profit_usd,profit_pct,mascot_line,market_thesis)
        SELECT r.id,r.run_at,r.brain_used,r.regime,r.orders_executed,r.equity_after_usd,r.profit_usd,r.profit_pct,r.mascot_line,r.market_thesis

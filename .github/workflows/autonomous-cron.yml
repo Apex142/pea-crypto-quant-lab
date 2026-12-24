@@ -4,6 +4,7 @@ on:
   schedule:
     # Off-peak 15-min schedule (avoids :00/:05/:10 GitHub Actions global congestion & aggressive throttling)
     - cron: "7,22,37,52 * * * *"
+    - cron: "2,12,17,27,32,42,47,57 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -19,13 +20,16 @@ jobs:
         env:
           APP_URL: ${{ secrets.VERCEL_APP_URL || 'https://pea-crypto-quant-lab.vercel.app' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
+          SUFFIX=""
+          if [ "$SCHEDULE" = "2,12,17,27,32,42,47,57 * * * *" ]; then SUFFIX="?mode=probe"; fi
           if [ -n "$CRON_SECRET" ]; then
-            curl -fsS --retry 2 --retry-delay 5 --max-time 65 \
+            curl -fsS --max-time 65 \
               -H "Authorization: Bearer ${CRON_SECRET}" \
-              "${APP_URL}/api/crypto/cron"
+              "${APP_URL}/api/crypto/cron${SUFFIX}"
           else
-            curl -fsS --retry 2 --retry-delay 5 --max-time 65 \
-              "${APP_URL}/api/crypto/cron"
+            curl -fsS --max-time 65 \
+              "${APP_URL}/api/crypto/cron${SUFFIX}"
           fi
           echo ""

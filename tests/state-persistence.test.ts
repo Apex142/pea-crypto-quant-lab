@@ -123,6 +123,60 @@ async function changeCrypto(value = "changed") {
 const request = () => new Request("https://example.test/api/state", { method: "POST" });
 
 describe("Serialized SQLite/Postgres persistence without partial confirmations", () => {
+  it("restores a failed committee cycle while another connection holds the PEA WAL open", async () => {
+    state.cloud = false;
+    state.pea.pragma("journal_mode = WAL");
+    const reader = new Database(state.peaPath, { readonly: true });
+    const readMarker = () => reader.prepare("SELECT value FROM marker").pluck().get();
+    vi.doMock("../src/lib/ai/codex-runner", () => ({
+      runHardenedCodexCommittee: async (db: Database.Database, _input: unknown, emit: (p: unknown) => void) => {
+        emit({ step: "starting", detail: "Connexion au serveur Codex CLI local", percent: 5 });
+        db.exec("UPDATE marker SET value = 'interrupted'");
+        throw new Error("Échec Codex de test");
+      },
+    }));
+    try {
+      state.pea.exec(`CREATE TABLE protocol_config (key TEXT, value TEXT);
+        CREATE TABLE news_items (id INTEGER, title TEXT, source TEXT, source_tier TEXT, published_at TEXT, summary TEXT);
+        CREATE TABLE macro_series (series_id TEXT, value REAL, obs_date TEXT);
+        CREATE TABLE emotional_checkins (id INTEGER, fear_score REAL, euphoria_score REAL, impulse_score REAL);
+        CREATE TABLE decision_cycles (id INTEGER);
+        CREATE TABLE macro_events (event_type TEXT, event_timestamp_utc TEXT, title TEXT);`);
+      vi.doMock("../src/lib/data/market", () => ({ getLatestPrice: () => null, getPriceSeries: () => [] }));
+      reader.exec("BEGIN");
+      expect(readMarker()).toBe("original");
+      const { POST } = await import("../src/app/api/committee/route");
+      const response = await (await POST(request())).text();
+      expect(response).toContain("Connexion au serveur Codex CLI local");
+      expect(response).toContain("Échec Codex de test");
+      expect(response).not.toContain("event: result");
+      reader.exec("COMMIT");
+      expect(readMarker()).toBe("original");
+      expect(fs.readdirSync(state.directory).some((file) => file.endsWith(".before.gz"))).toBe(true);
+    } finally {
+      reader.close();
+      vi.doUnmock("../src/lib/ai/codex-runner");
+      vi.doUnmock("../src/lib/data/market");
+    }
+  });
+
+  it("waits for a competing SQLite writer before confirming installation of a snapshot", async () => {
+    const { installDatabaseSnapshot } = await import("../src/lib/db/snapshot-files");
+    const { resetCachedDbConnection } = await import("../src/lib/db/client");
+    state.pea.pragma("journal_mode = WAL");
+    state.pea.exec("UPDATE marker SET value = 'local'");
+    const writer = new Database(state.peaPath);
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      const release = setTimeout(() => writer.exec("ROLLBACK"), 75);
+      try {
+        await installDatabaseSnapshot(state.peaPath, state.remote.pea.sqlite_gzip, resetCachedDbConnection);
+        expect(writer.inTransaction).toBe(false);
+        expect(writer.prepare("SELECT value FROM marker").pluck().get()).toBe("original");
+      } finally { clearTimeout(release); }
+    } finally { writer.close(); }
+  });
+
   it("rolls back a handler's error Response and returns its original status/body", async () => {
     const { withCryptoRoute } = await import("../src/lib/crypto/db/state-session");
     const route = withCryptoRoute(async () => { await changeCrypto(); return Response.json({ error: "invalid order" }, { status: 400 }); }, true);

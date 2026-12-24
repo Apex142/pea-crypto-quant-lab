@@ -4,6 +4,8 @@ import { NewsShockAssessment } from "../news/shock-detector";
 import { OnlineMlModelSummary } from "../quant/online-ml";
 
 function simplifyGuardReason(raw: string): string {
+  if (/\[Taille\]/i.test(raw)) return "taille admissible / limite de risque : " + raw.slice(0,180);
+  if (/Garde Directionnel/i.test(raw)) return raw.slice(0,180);
   if (/Bouclier Chop/i.test(raw)) return "marché trop indécis (bouclier anti-frais Chop)";
   if (/BOUCLIER BLACK-SWAN|VIGILANCE CHOC/i.test(raw)) return "alerte choc/actu critique en cours";
   if (/Spread|Coût d'exécution|illiquide/i.test(raw)) return "frais ou spread trop élevés sur le carnet";

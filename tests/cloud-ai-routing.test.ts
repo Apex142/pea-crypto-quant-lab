@@ -63,10 +63,10 @@ describe("Cloud AI routing", () => {
 
   it("skips exhausted premium models and models with zero project quota, then resets at midnight Pacific", () => {
     const state = readGeminiAvailability("test-key");
-    for (let i = 0; i < 18; i++) countGeminiPremiumRequest(state, hydrogen, now);
+    for (let i = 0; i < 8; i++) countGeminiPremiumRequest(state, hydrogen, now);
     state.modelPauses[flash] = { until: now + 86_400_000, reason: "quota" };
     const args = { catalog: ["gemini-4-neon", lite], state, lane: "json", quality: "priority" } as const;
-    expect(orderGeminiModels({ ...args, catalog: [...args.catalog], now: now + 3_600_000 })).toEqual(["gemini-3.6-flash", lite, "gemini-3.1-flash-lite"]);
+    expect(orderGeminiModels({ ...args, catalog: [...args.catalog], now: now + 3_600_000 })).toEqual(["gemini-3.6-flash", "gemini-3-flash", lite, "gemini-3.1-flash-lite"]);
     expect(orderGeminiModels({ ...args, catalog: [...args.catalog], now: Date.parse("2026-12-16T08:01:00Z") })[0]).toBe(hydrogen);
   });
 

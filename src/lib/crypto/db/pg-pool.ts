@@ -55,8 +55,9 @@ export function getPgPool(): Pool | null {
     cachedPool = new Pool({
       connectionString: ca ? url.toString() : env.url,
       ssl: ca ? { rejectUnauthorized: true, ca } : isLocal ? false : { rejectUnauthorized: !allowSelfSigned },
-      max: 3,
-      idleTimeoutMillis: 15_000,
+      max: 2,
+      allowExitOnIdle: true,
+      idleTimeoutMillis: 5_000,
       connectionTimeoutMillis: 10_000,
     });
   }
@@ -65,6 +66,8 @@ export function getPgPool(): Pool | null {
 
 const initialized = new WeakMap<Pool, Promise<void>>();
 const PG_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS crypto_market_pulse (id TEXT PRIMARY KEY, sampled_at BIGINT NOT NULL, prices JSONB NOT NULL);
+CREATE TABLE IF NOT EXISTS gemini_project_budget (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pea_ledger_snapshots (
   id TEXT PRIMARY KEY, sqlite_gzip BYTEA NOT NULL, revision BIGINT NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

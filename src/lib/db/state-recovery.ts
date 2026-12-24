@@ -23,7 +23,7 @@ export async function prepareStateRecovery(context: StateContext, getDb: () => D
         const failed = await compressedDatabase(getDb());
         fs.writeFileSync(`${prefix}.failed.gz`, failed, { flag: "wx" });
       } catch { /* The before-copy remains available even if a failed-state copy cannot be written. */ }
-      installDatabaseSnapshot(file, before, close);
+      await installDatabaseSnapshot(file, before, close);
     });
   })();
   return context.recoveryPrepared;

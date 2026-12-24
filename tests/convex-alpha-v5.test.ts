@@ -89,7 +89,7 @@ describe("Convex Alpha v5 — Ranker, Pyramiding, Sector Diversification, Meta-T
       btcChange24hPct: 3.0,
       rankedSignals: [solSig],
       sigBySym: new Map([["SOL", solSig]]),
-      mlModel,
+      mlModel: { ...mlModel, promotionStatus: "ACTIVE" },
       getFeatures: () => ({
         rvol1h: 2.1, atr4hPct: 3.0, breakout4h: 1, aboveEma50_4h: 1, orderbookImbalance: 0.4, fundingPct: 0, dispersionPct: 3, btc24hPct: 3,
       }),

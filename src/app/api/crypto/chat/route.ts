@@ -8,6 +8,7 @@ import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 import { trainOnlineMlModel } from "@/lib/crypto/quant/online-ml";
+import { readExactGeminiChat, saveExactGeminiChat } from "@/lib/crypto/ai/brains/gemini-chat-cache";
 import { generateWithActiveGemini } from "@/lib/crypto/ai/brains/gemini-discovery";
 import { resolveCodexExecutable } from "@/lib/crypto/ai/brains/codex-resolver";
 import { sanitizeFenceText, verifyMutationRequest } from "@/lib/security/api-auth";
@@ -54,19 +55,21 @@ ${JSON.stringify(context)}
 ${safeUserMsg}
 </USER_MESSAGE>`;
 
-    let reply = "";
+    let reply = readExactGeminiChat(db, prompt) ?? "";
     const geminiKey = process.env.GEMINI_API_KEY?.trim();
-    if (geminiKey) {
+    if (!reply && geminiKey) {
       try {
         const res = await generateWithActiveGemini({
           apiKey: geminiKey,
           quotaDb: db,
+          budgetLane: "chat",
           prompt,
           temperature: 0.4,
           maxOutputTokens: 200,
           timeoutMs: 14_000,
         });
         reply = res.text.slice(0, 500);
+        if (reply) saveExactGeminiChat(db, prompt, reply);
       } catch {
         // fall through to local Codex or deterministic summary
       }

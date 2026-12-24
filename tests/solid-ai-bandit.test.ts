@@ -63,7 +63,7 @@ afterEach(() => {
 });
 
 describe("SOLID AI Brains, Gemini Dynamic Discovery & UCB1 Bandit", () => {
-  it("dynamically discovers active Gemini 3.x models and skips retired 404 models", async () => {
+  it("discovers Gemini models for diagnostics but generation ignores unsupported configured model", async () => {
     process.env.GEMINI_MODEL = "gemini-2.5-flash";
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);

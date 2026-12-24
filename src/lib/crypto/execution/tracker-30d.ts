@@ -83,7 +83,7 @@ export function compute30DayOperationalTracker(
 
   const verdict: Operational30DayTracker["verdict"] = checks.every((c) => c.passed)
     ? "VALIDATION_SIMULATION_OK"
-    : maxDrawdownPct <= -30
+    : maxDrawdownPct <= -15 || (trades.closedTrades >= 15 && profitUsd < 0 && (trades.profitFactor ?? 1) < 1)
     ? "AJUSTEMENT_REQUIS"
     : "EN_VALIDATION_30J";
 

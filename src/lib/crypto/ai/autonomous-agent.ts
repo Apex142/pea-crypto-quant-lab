@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { trainOnlineMlModel } from "../quant/online-ml";
 import { replayMaturedMlExperiences } from "../quant/ml/opportunity-replay";
+import type { MarketPulse } from "../execution/market-pulse";
 import { selectDirectionalContext } from "../execution/scan-selection";
 import { rankAlphaCandidates } from "../quant/alpha-ranker";
 import { fetchSqueezeMetricsBatch } from "../quant/squeeze-alpha";
@@ -28,12 +29,10 @@ import {
 } from "./market-context";
 import { applyMechanicalProfitLocks, executeValidatedDecisions } from "./risk-guards";
 import { buildPostExecutionNovaSummary } from "./nova-narrator";
-
 export { AutonomousDecisionSchema } from "./brains/types";
 export type { AutonomousCycleReport, AutonomousDecisionOutput, AutonomousProgressEvent } from "./brains/types";
 export { buildDeterministicQuantDecision } from "./brains/quant-brain";
 export { buildOptimizedAiDossier } from "./dossier-builder";
-
 /**
  * Facade Pattern (<= 200 lines): orchestrates the 100% Autonomous Crypto Cycle
  * using SOLID strategies (TradingBrainChain), Dossier Builder, Risk Guards, Repository, and Online ML + Bandit.
@@ -44,6 +43,7 @@ export async function runAutonomousAiTradingCycle(
     preferredBrain?: PreferredBrain;
     onProgress?: (ev: AutonomousProgressEvent) => void;
     brainChain?: TradingBrainChain;
+    marketPulse?: MarketPulse;
   } = {}
 ): Promise<AutonomousCycleReport> {
   const emit = (step: string, detail: string, pct: number) => options.onProgress?.({ step, detail, pct });
@@ -54,13 +54,13 @@ export async function runAutonomousAiTradingCycle(
     WHERE last_price_usd > 0 AND updated_at BETWEEN ? AND ?`).all(
     new Date(Date.parse(now) - 35 * 60_000).toISOString(), new Date(Date.parse(now) - 60_000).toISOString(),
   ) as Array<{ asset_key: string; last_price_usd: number }>;
-
   emit("quotes", "Découverte & prix en direct de 120+ cryptos liquides Binance Spot...", 12);
   const quotes = await refreshLiveBinanceQuotes(db);
   const previousPrices = new Map(previousQuotes.map((q) => [q.asset_key, q.last_price_usd]));
   const impulses = new Map(quotes.flatMap((q) => {
     const previous = previousPrices.get(q.assetKey);
-    return previous ? [[q.assetKey, (q.priceUsd / previous - 1) * 100] as const] : [];
+    const pulse = options.marketPulse?.impulses[q.binanceSymbol];
+    return Number.isFinite(pulse) ? [[q.assetKey, pulse!] as const] : previous ? [[q.assetKey, (q.priceUsd / previous - 1) * 100] as const] : [];
   }));
   const sectorPerf24h = computeSectorPerf24h(quotes);
 
@@ -136,9 +136,10 @@ export async function runAutonomousAiTradingCycle(
       Math.max(signal.explosiveScore, signal.shortScore) >= 80 && (signal.rvol1h >= 1.5 || Math.abs(signal.return15mPct ?? 0) >= 2));
   const { output: aiOut, brainUsed } = await brainChain.execute(options.preferredBrain ?? "AUTO", {
     deadlineAtMs: Date.parse(now) + 50_000, prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
-    analysisPriority: priorityAnalysis ? "priority" : "routine",
+    analysisPriority: options.marketPulse?.urgent || blackSwanShock.severity === "CRITICAL_FLASH_SHIELD" || Math.abs(btcReturn15m) >= 2.5 ? "emergency" : priorityAnalysis ? "priority" : "routine",
     btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, emit,
   });
+  aiOut.regime_assessment = mechScan.regime;
   const posDirBySym = new Map(projForAi.positions.map((p) => [p.symbol.toUpperCase(), p.direction]));
   for (const d of aiOut.decisions) {
     const dir = posDirBySym.get(d.symbol.toUpperCase());

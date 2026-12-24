@@ -6,6 +6,7 @@ import {
   BrainExecutionContext,
   ITradingBrainStrategy,
 } from "./types";
+import { GeminiBudgetError } from "./gemini-budget";
 import { generateWithActiveGemini } from "./gemini-discovery";
 
 export { parseAutonomousDecision as parseGeminiDecision };
@@ -26,19 +27,25 @@ export class GeminiBrainStrategy implements ITradingBrainStrategy {
     if (remainingMs < 2_000) return null;
 
     ctx.emit("ai_think", "Sélection d’un modèle Gemini disponible…", 72);
-    const { text, modelUsed } = await generateWithActiveGemini({
+    const generate = (budgetLane: "routine" | "priority" | "emergency") => generateWithActiveGemini({
       apiKey,
       prompt: ctx.prompt,
       jsonMode: true,
       responseJsonSchema: AUTONOMOUS_JSON_SCHEMA,
       quotaDb: this.quotaDb,
-      quality: ctx.analysisPriority,
+      quality: ctx.analysisPriority === "emergency" ? "priority" : ctx.analysisPriority ?? "routine",
+      budgetLane,
       validateText: parseAutonomousDecision,
       temperature: 0.2,
       timeoutMs: process.env.VERCEL === "1" ? 9_000 : 18_000,
-      totalBudgetMs: Math.min(remainingMs, process.env.VERCEL === "1" ? 14_500 : 28_000),
+      totalBudgetMs: Math.min(ctx.deadlineAtMs === undefined ? Infinity : ctx.deadlineAtMs - Date.now(), process.env.VERCEL === "1" ? 14_500 : 28_000),
     });
 
+    const requestedLane = ctx.analysisPriority ?? "routine";
+    const { text, modelUsed } = await generate(requestedLane).catch(error => {
+      if (error instanceof GeminiBudgetError && requestedLane !== "routine" && /journalier atteint|Budgets des modèles/.test(error.message)) return generate("routine");
+      throw error;
+    });
     const output = parseAutonomousDecision(text);
     const label = `GEMINI_${modelUsed.toUpperCase().replace(/[^A-Z0-9._-]/g, "_")}`;
     return { output, brainUsed: label };

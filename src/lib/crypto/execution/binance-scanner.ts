@@ -121,7 +121,7 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
     const last15 = c15[c15.length - 1] ?? q.priceUsd; const prev15 = c15[c15.length - 2] ?? last15;
     const barRet15 = prev15 > 0 ? ((last15 - prev15) / prev15) * 100 : 0;
     const liveRet15 = last15 > 0 ? ((q.priceUsd - last15) / last15) * 100 : 0;
-    return15mPct = Number((liveRet15 < 0 ? Math.min(barRet15, liveRet15) : barRet15).toFixed(2));
+    return15mPct = Number((Math.abs(liveRet15) > Math.abs(barRet15) ? liveRet15 : barRet15).toFixed(2));
     let gains = 0; let losses = 0;
     for (let i = c15.length - 14; i < c15.length; i++) {
       const diff = c15[i] - c15[i - 1];

@@ -2,6 +2,8 @@ import Database from "better-sqlite3";
 import { withCryptoTransaction } from "../db/client";
 import { PAPER_MIN_ENTRY_USD, PAPER_TAKER_FEE_BPS, PAPER_DEFAULT_HALF_SPREAD_BPS } from "./paper-order-policy";
 import { executePaperOrder, getPaperPortfolioProjection, PaperPortfolioProjection } from "./paper-engine";
+import { entrySignalReason, entryRiskEnvelope } from "../quant/entry-risk-envelope";
+import { readClosedLifecycles, directionalLossPause } from "./trade-lifecycles";
 import { selectDeepScanQuotes } from "./scan-selection";
 import {
   analyzeIntradayCandidate,
@@ -131,7 +133,7 @@ export async function runLiveAutoPilotCycle(
   }
 
   const projMid = getPaperPortfolioProjection(db);
-  if (executeTrades && regime !== "DEFENSIVE_CASH" && projMid.positions.length < maxOpenPositions) {
+  if (executeTrades && regime !== "DEFENSIVE_CASH" && projMid.positions.length < maxOpenPositions && !directionalLossPause(readClosedLifecycles(db),"LONG")) {
     const heldNow = new Set(projMid.positions.map((p) => p.assetKey));
     const buySignals = signals
       .filter((s) => (s.action === "BUY_BREAKOUT" || (regime === "ATTACK_HIGH_DISPERSION" && s.action === "HOLD_STRONG" && s.explosiveScore >= 65)) && !heldNow.has(s.assetKey))
@@ -141,7 +143,9 @@ export async function runLiveAutoPilotCycle(
       const liveProj = getPaperPortfolioProjection(db);
       const riskFrac = Math.max(0.03, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
       const roundTripBaseCost = 2 * (PAPER_TAKER_FEE_BPS + PAPER_DEFAULT_HALF_SPREAD_BPS) / 10_000;
-      const notional = Math.floor(Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * 0.35, (liveProj.totalEquityUsd * 0.032) / (riskFrac + roundTripBaseCost)) * 100) / 100;
+      if (entrySignalReason(sig,"LONG",btcChg)) continue;
+      const desired = Math.floor(Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * 0.20, (liveProj.totalEquityUsd * 0.012) / (riskFrac + roundTripBaseCost)) * 100) / 100;
+      const notional = entryRiskEnvelope({portfolio:liveProj,signal:sig,side:"LONG",roundTripCostPct:roundTripBaseCost*100,requestedPct:20,admissibleUsd:desired,shadow:false,recentOpening:false}).notionalUsd;
       if (notional >= PAPER_MIN_ENTRY_USD) {
         try {
           const res = executePaperOrder(db, {

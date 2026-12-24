@@ -31,7 +31,7 @@ export async function withPeaState<T>(action: () => Promise<T>, write = false): 
     const state = await client.query<{ revision: string; sqlite_gzip: Buffer }>("SELECT revision::text,sqlite_gzip FROM pea_ledger_snapshots WHERE id='primary'");
     const row = state.rows[0];
     if (row && (row.revision !== hydratedRevision || !fs.existsSync(getDefaultDbPath()))) {
-      installDatabaseSnapshot(getDefaultDbPath(), row.sqlite_gzip, resetCachedDbConnection);
+      await installDatabaseSnapshot(getDefaultDbPath(), row.sqlite_gzip, resetCachedDbConnection);
     }
     hydratedRevision = row?.revision ?? "0";
     if (write) await prepareStateRecovery(context, getDb, getDefaultDbPath(), resetCachedDbConnection);

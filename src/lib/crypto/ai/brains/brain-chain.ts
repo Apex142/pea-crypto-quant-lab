@@ -2,6 +2,7 @@ import { BrainExecutionContext, AutonomousDecisionOutput, ITradingBrainStrategy 
 import { GeminiBrainStrategy } from "./gemini-brain";
 import { CodexBrainStrategy } from "./codex-brain";
 import { QuantBrainStrategy } from "./quant-brain";
+import { GeminiBudgetError } from "./gemini-budget";
 import { GeminiPausedError } from "./gemini-quota";
 import { OpenAiBrainStrategy } from "./openai-brain";
 
@@ -52,6 +53,14 @@ export class TradingBrainChain {
           return res;
         }
       } catch (err) {
+        if (err instanceof GeminiBudgetError || err instanceof GeminiPausedError) {
+          ctx.emit("ai_fallback", `${err.message} → moteur Quant local.`, 84);
+          const res = await this.quant.deliberate(ctx);
+          if (res) {
+            res.output.self_critique = `${res.output.self_critique} | ${err.message}`.slice(0, 2900);
+            return res;
+          }
+        }
         const msg = err instanceof Error ? err.message.slice(0, 160) : "erreur";
         const note = err instanceof GeminiPausedError ? msg : `${strategy.id} indisponible (${msg})`;
         fallbacks.push(note);

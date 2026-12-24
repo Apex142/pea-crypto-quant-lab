@@ -23,7 +23,8 @@ export function applyMechanicalProfitLocks(params: {
 
   for (const pos of proj.positions) {
     const sig = sigBySym.get(pos.symbol.toUpperCase());
-    const liveP = sig?.priceUsd ?? pos.lastPriceUsd;
+    if (!sig || !Number.isFinite(sig.priceUsd) || sig.priceUsd <= 0) continue;
+    const liveP = sig.priceUsd;
     const entry = pos.avgEntryPriceUsd;
     if (entry <= 0 || liveP <= 0) continue;
 

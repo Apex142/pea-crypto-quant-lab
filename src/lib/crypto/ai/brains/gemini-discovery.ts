@@ -1,4 +1,6 @@
 import type Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
+import { GEMINI_MAX_INPUT_BYTES, GeminiBudgetError, persistGeminiReservation, type GeminiLane } from "./gemini-budget";
 import { GeminiPausedError, geminiKeyId, readGeminiAvailability, readGeminiPause, saveGeminiAvailability } from "./gemini-quota";
 import { countGeminiPremiumRequest, orderGeminiModels, type GeminiQuality } from "./gemini-model-policy";
 import { readGeminiText, requestGemini } from "./gemini-transport";
@@ -101,6 +103,7 @@ export async function generateWithActiveGemini(params: {
   quotaDb?: Database.Database;
   validateText?: (text: string) => void;
   quality?: GeminiQuality;
+  budgetLane?: GeminiLane;
 }): Promise<{ text: string; modelUsed: string }> {
   const startedAt = Date.now();
   const totalBudget = params.totalBudgetMs ?? (process.env.VERCEL === "1" ? 14_500 : 28_000);
@@ -110,38 +113,39 @@ export async function generateWithActiveGemini(params: {
   if (state.projectPause && state.projectPause.until > startedAt) throw new GeminiPausedError(state.projectPause);
   const configured = process.env.GEMINI_MODEL?.trim();
   const lane = params.jsonMode || params.responseJsonSchema ? "json" : "text";
-  let catalog = state.catalog?.expiresAt && state.catalog.expiresAt > startedAt ? state.catalog.models : undefined;
-  if (!catalog) {
-    try {
-      catalog = await resolveActiveGeminiModels(apiKey, false, Math.min(7_000, totalBudget));
-      const discovered = discoveredCache?.keyId === state.keyId ? discoveredCache : null;
-      state.catalog = discovered ? { models: discovered.models, expiresAt: discovered.fetchedAt + CACHE_TTL_MS }
-        : { models: FALLBACK_MODELS, expiresAt: startedAt + 15 * 60_000 };
-    } catch (error) {
-      if (error instanceof GeminiPausedError) {
-        state.projectPause = error.pause;
-        saveGeminiAvailability(state, quotaDb);
-      }
-      throw error;
-    }
-  }
-  const models = orderGeminiModels({ state, now: startedAt, catalog, configured, lane, quality: params.quality });
+  const budgetLane = params.budgetLane ?? params.quality ?? (params.jsonMode || params.responseJsonSchema ? "routine" : "chat");
+  if (Buffer.byteLength(params.prompt + JSON.stringify(params.responseJsonSchema ?? {}), "utf8") > GEMINI_MAX_INPUT_BYTES)
+    throw new GeminiBudgetError("Dossier Gemini trop volumineux ; analyse Quant locale conservée.");
+  const models = orderGeminiModels({ state, now: startedAt, catalog: [], configured, lane, quality: budgetLane === "priority" || budgetLane === "emergency" ? "priority" : "routine" });
+  const requestId = randomUUID();
+  let dispatched = 0;
+  let budgetDenied = false;
   const errors: string[] = [];
-  const paused = models.map((model) => state.modelPauses[model]).filter((pause) => pause?.until > startedAt);
+  const paused = Object.values(state.modelPauses).filter(pause => pause.until > startedAt);
 
-  const attempts = models.filter((model) => !(state.modelPauses[model]?.until > startedAt)).slice(0, process.env.VERCEL === "1" ? 3 : 5);
-  for (const [index, model] of attempts.entries()) {
+  const attempts = models;
+  for (const model of attempts) {
+    if (dispatched >= 2) break;
     const remainingMs = totalBudget - (Date.now() - startedAt);
     if (remainingMs < 2_000) break;
     let response: Response;
     let text: string;
+    const reservation = await persistGeminiReservation({ lane: budgetLane, model, requestId, now: Date.now() }, quotaDb);
+    if (!reservation.ok) {
+      if (reservation.modelOnly) { budgetDenied = true; continue; }
+      if (dispatched) break;
+      throw new GeminiBudgetError(`${reservation.reason} ; reprise ${new Date(reservation.until).toISOString()}.`);
+    }
+    dispatched++;
     if (countGeminiPremiumRequest(state, model, Date.now())) saveGeminiAvailability(state, quotaDb);
     try {
-      const reserve = index < attempts.length - 1 && remainingMs >= 6_000 ? 3_000 : 0;
-      response = await requestGemini(model, params, Math.floor(Math.min(perModelTimeout, remainingMs - reserve)));
+      const remaining = totalBudget - (Date.now() - startedAt);
+      if (remaining < 2_000) throw new Error("deadline");
+      response = await requestGemini(model, { ...params, maxOutputTokens: Math.min(params.maxOutputTokens ?? 4096, budgetLane === "chat" ? 200 : 4096) }, Math.floor(Math.min(perModelTimeout, remaining)));
     } catch {
       errors.push(`${model} : réponse réseau indisponible`);
-      continue;
+      state.modelPauses[model] = { until: Date.now() + 15 * 60_000, reason: "Gemini indisponible (réseau)" };
+      break;
     }
     if (!response.ok) {
       const body = await response.text().catch(() => "");
@@ -154,16 +158,23 @@ export async function generateWithActiveGemini(params: {
         }
         state.modelPauses[model] = restriction.pause;
         paused.push(restriction.pause);
+        saveGeminiAvailability(state, quotaDb);
       } else {
         errors.push(`${model} HTTP ${response.status}`);
         if (response.status === 404) {
           invalidateGeminiModelCache();
           state.catalog = undefined;
           state.modelPauses[model] = { until: Date.now() + CACHE_TTL_MS, reason: "modèle Gemini indisponible (HTTP 404)" };
+        } else if (response.status === 401 || response.status === 403) {
+          state.projectPause = { until: Date.now() + CACHE_TTL_MS, reason: `Accès Gemini refusé (HTTP ${response.status})` };
+        } else if (response.status === 400) {
+          state.modelPauses[model] = { until: Date.now() + CACHE_TTL_MS, reason: "Requête Gemini invalide (HTTP 400)" };
         } else if (response.status >= 500) {
-          state.modelPauses[model] = { until: Date.now() + 120_000, reason: `Gemini indisponible (HTTP ${response.status})` };
+          state.modelPauses[model] = { until: Date.now() + 15 * 60_000, reason: `Gemini indisponible (HTTP ${response.status})` };
         }
       }
+      saveGeminiAvailability(state, quotaDb);
+      if (response.status !== 404 && response.status !== 429) break;
       continue;
     }
     try {
@@ -172,7 +183,7 @@ export async function generateWithActiveGemini(params: {
       params.validateText?.(text);
     } catch {
       errors.push(`${model} : réponse incomplète ou invalide`);
-      continue;
+      break;
     }
     state.workingModels[lane] = model;
     saveGeminiAvailability(state, quotaDb);
@@ -180,6 +191,7 @@ export async function generateWithActiveGemini(params: {
   }
 
   saveGeminiAvailability(state, quotaDb);
+  if (!dispatched && budgetDenied) throw new GeminiBudgetError("Budgets des modèles Gemini autorisés atteints.");
   if (paused.length) throw new GeminiPausedError(paused.reduce((first, pause) => pause.until < first.until ? pause : first));
   throw new Error(errors.length ? errors.join(" · ").slice(0, 160) : "Délai Gemini dépassé");
 }

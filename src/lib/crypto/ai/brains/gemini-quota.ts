@@ -46,7 +46,7 @@ export function saveGeminiAvailability(state: GeminiAvailability, db?: Database.
     WHERE value <> excluded.value`).run(STATE_KEY, JSON.stringify(saved), new Date(now).toISOString());
 }
 
-function nextPacificMidnight(now: number): number {
+export function nextPacificMidnight(now: number): number {
   const today = PACIFIC_DAY.format(now);
   let low = Math.floor(now / MINUTE);
   let high = low + 26 * 60;
@@ -82,7 +82,7 @@ export function readGeminiPause(status: number, header: string | null, body: str
   const identifier = (v: (typeof violations)[number]) => `${v.quotaId ?? ""} ${v.quotaMetric ?? ""}`;
   const projectViolations = violations.filter((v) => /project|spend|billing/i.test(identifier(v)) &&
     !Object.keys(v.quotaDimensions ?? {}).some((key) => /model/i.test(key)) && !/model/i.test(identifier(v)));
-  const projectWide = projectViolations.length > 0;
+  const projectWide = projectViolations.length > 0 || violations.length === 0;
   const relevant = projectWide ? projectViolations : violations;
   const daily = relevant.some((v) => /per.?day|daily|\/day/i.test(identifier(v)));
   const inactive = relevant.some((v) => v.quotaValue === "0" || v.quotaValue === 0);

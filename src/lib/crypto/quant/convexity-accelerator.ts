@@ -25,7 +25,7 @@ export function runConvexityAccelerator(params: {
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
 
-  if ((mlModel.promotionStatus === "ACTIVE" && mlModel.drift?.status === "DRIFT_ALERT") || regime === "DEFENSIVE_CASH") {
+  if (mlModel.promotionStatus !== "ACTIVE" || mlModel.drift?.status === "DRIFT_ALERT" || regime === "DEFENSIVE_CASH" || getPaperPortfolioProjection(db).drawdownFromInitialPct <= -6) {
     return { actionsExecuted, ordersExecuted };
   }
 

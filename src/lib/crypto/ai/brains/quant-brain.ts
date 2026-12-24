@@ -128,15 +128,14 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
 
     const remainingSlots = slots - decisions.filter((d) => d.action === "BUY").length;
     // Anti-repeat-mistake gate: NEVER open new SHORTs into a >= +2.2% BTC rally, and tighten heavily if BREAKDOWN_SHORT is bleeding
-    if (remainingSlots > 0 && btcChange24hPct < 2.2) {
+    if (remainingSlots > 0 && btcChange24hPct < 1.0) {
       const shorts = signals
         .filter((s) => {
-          if (heldSyms.has(s.symbol)) return false;
+          if (heldSyms.has(s.symbol) || s.action !== "SHORT_BREAKDOWN" || s.aboveEma50_4h || s.aboveVwap15m || s.rsi15m < 24 || s.rsi15m > 55 || s.squeezeState === "SHORT_SQUEEZE_FUEL") return false;
           if (shortBleeding) {
             return s.action === "SHORT_BREAKDOWN" && s.shortScore >= 72 && btcChange24hPct <= -1.0;
           }
-          if (s.action === "SHORT_BREAKDOWN") return true;
-          return !s.aboveEma50_4h && !s.aboveVwap15m && s.shortScore >= (isQuietRange ? 58 : 62);
+          return s.shortScore >= 62 && s.rvol1h >= 1.15;
         })
         .slice(0, remainingSlots);
 

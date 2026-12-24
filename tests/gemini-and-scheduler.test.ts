@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GeminiBrainStrategy, parseGeminiDecision } from "../src/lib/crypto/ai/brains/gemini-brain";
 import { generateWithActiveGemini, invalidateGeminiModelCache } from "../src/lib/crypto/ai/brains/gemini-discovery";
+import { clearEphemeralGeminiBudget } from "../src/lib/crypto/ai/brains/gemini-budget";
 import { readGeminiAvailability } from "../src/lib/crypto/ai/brains/gemini-quota";
 import { openCryptoDatabase } from "../src/lib/crypto/db/client";
 import { TradingBrainChain } from "../src/lib/crypto/ai/brains/brain-chain";
@@ -37,7 +38,7 @@ function mockGemini(text: string, finishReason = "STOP") {
   });
 }
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); invalidateGeminiModelCache(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); invalidateGeminiModelCache(); clearEphemeralGeminiBudget(); });
 
 describe("Gemini decision contract", () => {
   it("rejects incomplete JSON instead of fabricating a successful empty decision", async () => {
@@ -51,7 +52,7 @@ describe("Gemini decision contract", () => {
   it("accepts a fully explained explicit abstention, joins text parts and ignores thoughts", async () => {
     mockGemini(JSON.stringify(valid));
     const result = await new GeminiBrainStrategy().deliberate(context);
-    expect(result?.brainUsed).toBe("GEMINI_GEMINI-3-FLASH");
+    expect(result?.brainUsed).toBe("GEMINI_GEMINI-3.5-FLASH-LITE");
     expect(result?.output).toEqual(valid);
   });
 
@@ -91,15 +92,15 @@ describe("Persistent Gemini quota recovery", () => {
   it("tries a healthy model and remembers a daily per-model limit across instances", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(at);
-    vi.stubEnv("GEMINI_MODEL", "gemini-3.8-flash");
+    vi.stubEnv("GEMINI_MODEL", "gemini-3.5-flash-lite");
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       expect(String(input)).not.toContain(key);
       expect(new Headers(init?.headers).get("x-goog-api-key")).toBe(key);
       if (String(input).includes("/models?")) return catalog();
-      if (String(input).includes("gemini-3.8-flash:")) {
+      if (String(input).includes("gemini-3.5-flash-lite:")) {
         return Response.json({ error: { details: [
           { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [
-            { quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaDimensions: { model: "gemini-3.8-flash" } },
+            { quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaDimensions: { model: "gemini-3.5-flash-lite" } },
           ] },
           { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "30s" },
         ] } }, { status: 429 });
@@ -109,13 +110,14 @@ describe("Persistent Gemini quota recovery", () => {
     const db = openCryptoDatabase(":memory:");
     try {
       const request = { apiKey: key, prompt: "Test", jsonMode: true, quotaDb: db };
-      await expect(generateWithActiveGemini(request)).resolves.toMatchObject({ modelUsed: "gemini-3.5-flash-lite" });
-      expect(readGeminiAvailability(key, db).modelPauses["gemini-3.8-flash"].until).toBe(Date.parse("2026-12-16T08:00:00Z"));
+      await expect(generateWithActiveGemini(request)).resolves.toMatchObject({ modelUsed: "gemini-3.1-flash-lite" });
+      expect(readGeminiAvailability(key, db).modelPauses["gemini-3.5-flash-lite"].until).toBe(Date.parse("2026-12-16T08:00:00Z"));
       invalidateGeminiModelCache();
       fetch.mockClear();
-      await expect(generateWithActiveGemini(request)).resolves.toMatchObject({ modelUsed: "gemini-3.5-flash-lite" });
+      vi.advanceTimersByTime(30 * 60_000);
+      await expect(generateWithActiveGemini(request)).resolves.toMatchObject({ modelUsed: "gemini-3.1-flash-lite" });
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(String(fetch.mock.calls[0][0])).toContain("gemini-3.5-flash-lite:");
+      expect(String(fetch.mock.calls[0][0])).toContain("gemini-3.1-flash-lite:");
       expect(readGeminiAvailability("another-project-key", db).modelPauses).toEqual({});
     } finally { db.close(); }
   });
@@ -140,13 +142,13 @@ describe("Persistent Gemini quota recovery", () => {
       expect(fallback.brainUsed).toBe("QUANT_ADAPTATIF_ML");
       expect(fallback.output.self_critique).toContain("HTTP 429");
       expect(fallback.output.self_critique).toContain("11:27:31");
-      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(1);
       invalidateGeminiModelCache();
       await expect(execute()).resolves.toMatchObject({ brainUsed: "QUANT_ADAPTATIF_ML" });
-      expect(fetch).toHaveBeenCalledTimes(2);
-      vi.advanceTimersByTime(120_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(30 * 60_000);
       await expect(execute()).resolves.toMatchObject({ brainUsed: "GEMINI_GEMINI-3.5-FLASH-LITE" });
-      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(fetch).toHaveBeenCalledTimes(2);
     } finally { db.close(); }
   });
 });

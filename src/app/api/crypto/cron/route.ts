@@ -5,6 +5,7 @@ import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/d
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
 import { getAutonomousControlState, setAutonomousControlState } from "@/lib/crypto/ai/autonomous-state";
 import { runFastSentinelCheck } from "@/lib/crypto/execution/fast-sentinel";
+import { probeCloudMarket, type MarketPulse } from "@/lib/crypto/execution/market-pulse";
 import { verifyCronRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,7 @@ export const maxDuration = 60;
  * - Ultra-fast Sentinel (`?mode=sentinel` or automatic between full cycles): 0 LLM quota,
  *   checks live stops (+1R breakeven / trailing / breach) & Black-Swan news shocks in ~1-2s!
  */
-async function GETHandler(req: Request) {
+async function GETHandler(req: Request, pulse?: MarketPulse) {
   try {
     const authCheck = verifyCronRequest(req);
     if (!authCheck.ok) {
@@ -25,7 +26,7 @@ async function GETHandler(req: Request) {
     }
     const url = new URL(req.url);
     const force = url.searchParams.get("force") === "1" && authCheck.forceAllowed;
-    const sentinelOnly = url.searchParams.get("mode") === "sentinel";
+    const sentinelOnly = url.searchParams.get("mode") === "sentinel" || Boolean(pulse && !pulse.urgent);
 
     const fenceToken = undefined;
     const hydration = await hydrateCryptoDbFromCloud();
@@ -54,7 +55,7 @@ async function GETHandler(req: Request) {
       return NextResponse.json({ ok: true, skipped: false, sentinel, persisted, control, hydration });
     }
 
-    if (!force && control.lastRunAt) {
+    if (!force && !pulse?.urgent && control.lastRunAt) {
       const elapsedMin = (Date.now() - new Date(control.lastRunAt).getTime()) / 60_000;
       const jitterTolerance = Math.min(2.0, control.cadenceMin * 0.25);
       const minWait = Math.max(1, control.cadenceMin - jitterTolerance);
@@ -78,7 +79,7 @@ async function GETHandler(req: Request) {
       }
     }
 
-    const report = await runAutonomousAiTradingCycle(db, { preferredBrain: control.brain });
+    const report = await runAutonomousAiTradingCycle(db, { preferredBrain: control.brain, marketPulse: pulse?.urgent ? pulse : undefined });
     const nowIso = new Date().toISOString();
     const updatedControl = setAutonomousControlState(db, {
       lastRunAt: nowIso,
@@ -113,6 +114,17 @@ async function GETHandler(req: Request) {
 }
 
 
-export const GET = withCryptoRoute(GETHandler, false);
+const regular = withCryptoRoute((req:Request)=>GETHandler(req), false);
+export async function GET(req:Request) {
+  if(new URL(req.url).searchParams.get("mode")!=="probe") return regular(req);
+  const auth=verifyCronRequest(req);
+  if(!auth.ok) return NextResponse.json({error:auth.error},{status:auth.status??401});
+  try {
+    const pulse=await probeCloudMarket();
+    if(!pulse) return NextResponse.json({ok:true,skipped:true,reason:"Probe cloud non configuré"});
+    if(!pulse.urgent&&!pulse.hasOpenPositions) return NextResponse.json({ok:true,skipped:true,reason:pulse.reason});
+    return withCryptoRoute((r:Request)=>GETHandler(r,pulse),false)(req);
+  } catch {return NextResponse.json({ok:false,error:"Sonde marché temporairement indisponible"},{status:503});}
+}
 
 export const POST = GET;

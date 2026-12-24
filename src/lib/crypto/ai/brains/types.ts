@@ -143,7 +143,7 @@ export interface AutonomousCycleReport {
 
 export interface BrainExecutionContext {
   deadlineAtMs?: number;
-  analysisPriority?: "routine" | "priority";
+  analysisPriority?: "routine" | "priority" | "emergency";
   prompt: string;
   portfolio: PaperPortfolioProjection;
   regime: "ATTACK_HIGH_DISPERSION" | "ATTACK_MODERATE" | "DEFENSIVE_CASH";

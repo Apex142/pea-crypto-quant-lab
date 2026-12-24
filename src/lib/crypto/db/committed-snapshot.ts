@@ -37,7 +37,7 @@ export async function readCommittedCryptoSnapshot<T>(
   try {
     if (snapshot) {
       if (!compressed) throw new Error("Copie du portefeuille indisponible.");
-      installDatabaseSnapshot(file, compressed, () => undefined);
+      await installDatabaseSnapshot(file, compressed, () => undefined);
       downloaded.set(pool, { version: snapshot.version, compressed });
     }
     db = openCryptoDatabase(file);

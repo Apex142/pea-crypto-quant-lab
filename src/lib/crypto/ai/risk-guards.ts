@@ -9,10 +9,10 @@ import { recordShadowBlockedExperience } from "../quant/ml/counterfactual-tracke
 import { NewsShockAssessment } from "../news/shock-detector";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { AutonomousDecisionOutput, OrderBookMicro } from "./brains/types";
+import { readClosedLifecycles, directionalLossPause } from "../execution/trade-lifecycles";
+import { entrySignalReason, entryRiskEnvelope } from "../quant/entry-risk-envelope";
 import { operationalPrediction, operationalSizing } from "./operational-ml";
-
 export { applyMechanicalProfitLocks } from "./profit-locks";
-
 /** Exits bypass entry guards. Openings share the same checks across all brains. */
 export function executeValidatedDecisions(params: {
   db: Database.Database;
@@ -32,25 +32,24 @@ export function executeValidatedDecisions(params: {
   const socialMood = loadCachedSocialMoodSnapshot(db);
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
+  const closed = readClosedLifecycles(db);
   const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
   const shortArm = mlModel.bandit?.arms.find((a) => a.arm === "BREAKDOWN_SHORT");
   const shortBanditBleeding = Boolean(
     mlModel.promotionStatus === "ACTIVE" && shortArm && shortArm.pulls >= 6 && shortArm.discountedWinRatePct < 30 && shortArm.avgNetReturnPct <= -0.7
   );
-
   const isExit = (action: string): action is "SELL" | "COVER" => action === "SELL" || action === "COVER";
   const decisions = [...aiOut.decisions].sort((a, b) => Number(isExit(b.action)) - Number(isExit(a.action)));
   for (const dec of decisions) {
     const sym = dec.symbol.toUpperCase();
     if (dec.action === "HOLD") continue;
-
     const liveProj = getPaperPortfolioProjection(db);
     const sig = sigBySym.get(sym);
-
     if (isExit(dec.action)) {
       const pos = liveProj.positions.find((p) => p.symbol.toUpperCase() === sym);
       if (!pos) continue;
-      const liveP = sig?.priceUsd ?? pos.lastPriceUsd;
+      if (!sig || !Number.isFinite(sig.priceUsd) || sig.priceUsd <= 0) { actionsExecuted.push(`Clôture ${sym} refusée : cotation fraîche indisponible.`); continue; }
+      const liveP = sig.priceUsd;
       try {
         const res = executePaperOrder(db, {
           clientRequestId: `AI_CLOSE_${sym}_${Math.floor(Date.now() / 300_000)}`,
@@ -67,7 +66,6 @@ export function executeValidatedDecisions(params: {
       }
       continue;
     }
-
     const recentOrd = db.prepare("SELECT id FROM paper_orders WHERE symbol = ? AND created_at > ? LIMIT 1").get(sym, fifteenMinAgo);
     const reject = (category: string, detail: string) => {
       params.blockReasons?.set(sym, category);
@@ -76,10 +74,8 @@ export function executeValidatedDecisions(params: {
     if (recentOrd) { reject("pause de 15 min", `[Cooldown 15m] ${dec.action} ${sym} ignoré pour éviter le sur-trading.`); continue; }
     if (liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
     if (liveProj.positions.length >= 5) { reject("portefeuille complet", `${dec.action} ${sym} refusé : portefeuille complet.`); continue; }
-
     const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
     if (!Number.isFinite(dec.allocation_pct) || dec.allocation_pct <= 0) { reject("allocation invalide", `[Taille] ${dec.action} ${sym} refusé : allocation nulle ou invalide.`); continue; }
-
     // F1 — Black-Swan News / Flash-Crash Shield (never chases into a sudden structural shock)
     if (blackSwanShock && blackSwanShock.severity !== "NONE") {
       const blocksThis =
@@ -90,7 +86,6 @@ export function executeValidatedDecisions(params: {
         continue;
       }
     }
-
     const secCheck = checkSectorDiversification(liveProj.positions, sym, 2);
     if (!secCheck.allowed) { reject("concentration sectorielle", secCheck.reason!); continue; }
 
@@ -120,6 +115,8 @@ export function executeValidatedDecisions(params: {
       continue;
     }
 
+    const signalReason = entrySignalReason(sig, side, btcChg);
+    if (signalReason || directionalLossPause(closed, side)) { reject("validation directionnelle", `[Garde Directionnel] ${sym} bloqué : ${signalReason ?? "3 pertes réalisées consécutives, pause 60 min"}.`); continue; }
     const feat = getFeatures(sig);
     // F2 — Choppiness & Kaufman Efficiency Ratio Shield (eliminates whipsaw fee bleed in pure chop)
     if (sig.isChopShieldActive && !isCapitulation) {
@@ -175,18 +172,19 @@ export function executeValidatedDecisions(params: {
       requestedAllocPct: Math.min(maxAlloc, Math.max(0, dec.allocation_pct)) * portBudget.combinedRiskScalar * crowdingScale,
       stopDistanceFrac: stopDist, roundTripCostPct: costGuard.estimatedRoundTripCostPct,
     });
-    if (sizing.notionalUsd === 0) reject("taille ou budget de risque", `[Taille] ${dec.action} ${sym} refusé : ${sizing.reason}`);
-
-    if (sizing.notionalUsd > 0) {
+    const recentOpening = Boolean(db.prepare("SELECT id FROM paper_orders WHERE side IN ('BUY','SHORT') AND status='FILLED' AND created_at>? LIMIT 1").get(new Date(Date.now()-3600_000).toISOString()));
+    const guarded = entryRiskEnvelope({portfolio:liveProj,signal:sig,side,orderBook:ob,roundTripCostPct:costGuard.estimatedRoundTripCostPct,requestedPct:dec.allocation_pct,admissibleUsd:sizing.notionalUsd,shadow:mlModel.promotionStatus==="SHADOW",recentOpening});
+    if (!guarded.notionalUsd) { reject("taille ou budget de risque", `[Taille] ${dec.action} ${sym} refusé : ${guarded.reason} (${sizing.reason})`); continue; }
+    {
       try {
         const res = executePaperOrder(db, {
           clientRequestId: `AI_${dec.action}_${sym}_${Math.floor(Date.now() / 300_000)}`,
           assetKey: sig.assetKey, symbol: sig.symbol, side: dec.action, orderType: "MARKET",
-          notionalUsd: sizing.notionalUsd, currentPriceUsd: sig.priceUsd,
+          notionalUsd: guarded.notionalUsd, currentPriceUsd: sig.priceUsd,
           halfSpreadBps: costGuard.spreadPct * 50, advUsd: sig.quoteVolume24hUsd, dailyVol: sig.atr4hPct * 0.0155,
           stopLossUsd: side === "SHORT" ? sig.chandelierShortStop4h : sig.chandelierStop4h,
           regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
-          rationale: `[IA ${brainUsed} • ${dec.action} ${sizing.reason} • C_RT=${costGuard.estimatedRoundTripCostPct}%] ${dec.quant_reason}`.slice(0, 480),
+          rationale: `[IA ${brainUsed} • ${dec.action} ${guarded.reason} • ${sizing.reason} • C_RT=${costGuard.estimatedRoundTripCostPct}%] ${dec.quant_reason}`.slice(0, 480),
         });
         ordersExecuted++;
         actionsExecuted.push(res.message);

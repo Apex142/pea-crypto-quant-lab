@@ -63,6 +63,7 @@ export function computeLiveQuantMetrics(db: Database.Database, proj: PaperPortfo
   const realized = computeRealizedTradeMetrics(db, sinceAt);
   const blocked = db.prepare(`SELECT brain_used, realized_return_pct FROM paper_ml_experiences
     WHERE created_at >= ? AND evaluated_at IS NOT NULL AND brain_used LIKE '%:SHADOW_BLOCKED_%'
+      AND CASE WHEN json_valid(features_json) THEN json_type(features_json, '$._replayResult') IS NULL ELSE 1 END
     ORDER BY created_at, id`).all(sinceAt) as Array<{ brain_used: string; realized_return_pct: number }>;
   let shadowSavedCount = 0;
   let shadowMissedCount = 0;
@@ -73,6 +74,18 @@ export function computeLiveQuantMetrics(db: Database.Database, proj: PaperPortfo
     const net = (row.brain_used.includes("SHADOW_BLOCKED_SHORT") ? -row.realized_return_pct : row.realized_return_pct) - 0.35;
     if (net < 0) { shadowSavedCount++; shadowSavedReturnPct -= net; }
     else if (net > 0) { shadowMissedCount++; shadowMissedReturnPct += net; }
+  }
+  // Modern replay labels already include slippage, stop and round-trip costs.
+  const replayBlocked = db.prepare(`SELECT CASE json_extract(features_json,'$._replayPlan.intendedAction')
+    WHEN 'BUY' THEN json_extract(features_json,'$._replayResult.long')
+    WHEN 'SHORT' THEN json_extract(features_json,'$._replayResult.short') END AS net
+    FROM paper_ml_experiences WHERE created_at>=? AND evaluated_at IS NOT NULL AND decision_action='SKIP'
+    AND CASE WHEN json_valid(features_json) THEN json_extract(features_json,'$._replayPlan.blockReason') IS NOT NULL
+      AND json_type(features_json,'$._replayResult')='object' ELSE 0 END`).all(sinceAt) as Array<{net:number|null}>;
+  for(const {net} of replayBlocked) {
+    if(net===null||!Number.isFinite(net)) continue;
+    if(net<0){shadowSavedCount++;shadowSavedReturnPct-=net;}
+    else if(net>0){shadowMissedCount++;shadowMissedReturnPct+=net;}
   }
   const sectorConcentration: Record<string, number> = {};
   for (const pos of proj.positions) {

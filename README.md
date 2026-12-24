@@ -72,3 +72,20 @@ Le build et les tests vérifient les invariants logiciels ; ils ne constituent p
 ## Avertissement
 
 Le Mode Trading Crypto est un **simulateur éducatif et expérimental** (aucun ordre réel, aucune clé d'exchange). Les cryptomonnaies sont des actifs extrêmement volatils présentant un risque élevé de perte en capital. Les performances simulées ou passées ne garantissent jamais les résultats futurs.
+
+
+### Gemini : protection du niveau gratuit
+
+Le scanner, les garde-fous et le moteur Quant/ML restent actifs à leur cadence actuelle. La génération Gemini est plafonnée **par projet** à 144 tentatives par jour Pacific : 96 routine (15 min), 24 priorité (10 min), 12 urgence (5 min), 12 chat (1 min). Les tentatives de repli comptent aussi ; au plus deux modèles sont contactés par demande et aucun repli sur 400/403/503/timeout. Les modèles Flash Lite connus sont limités à 120 tentatives/jour chacun, les modèles premium connus à 8/jour. Les limites sont internes, inférieures aux quotas constatés le 24/12/2026, et ne remplacent pas les quotas Google susceptibles de changer.
+
+La table Postgres `gemini_project_budget` est créée automatiquement dans la base existante. Les réservations sont atomiques et indépendantes du snapshot portefeuille. En local sans Postgres, `data/crypto-sim.db.gemini-quota.sqlite` conserve le compteur séparément. Ne pas supprimer le registre, et configurer le même `GEMINI_QUOTA_PROJECT_ID` pour toutes les clés et déploiements du même projet. Une panne de registre cloud bloque Gemini mais pas le moteur Quant. Aucune activation de facturation Google. Les quotas de l'application ne comptent pas les appels d'autres applications Google du même projet.
+
+Le chat peut réutiliser une réponse à un prompt strictement identique pendant 5 min ; aucune décision de marché passée n'est réinjectée. Les modèles non répertoriés ne sont jamais essayés automatiquement. Si le fournisseur change ses quotas ou ses identifiants, mettre à jour la politique après vérification dans AI Studio.
+
+### Invest : protection et réveil événementiel
+
+GitHub Actions déclenche les analyses complètes toutes les 15 minutes et une sonde de marché aux autres créneaux de 5 minutes. La sonde consulte les prix publics Binance et une petite table Postgres `crypto_market_pulse` ; elle n'hydrate pas le gros snapshot SQLite si le portefeuille est vide et le marché calme. Une impulsion significative passe sur le budget urgence ; si des positions sont ouvertes, une vérification des stops est effectuée même sans impulsion. Les horaires GitHub Actions sont best effort, non temps réel.
+
+La récupération après -15 % de drawdown ne supprime pas le plancher d'ordre de 5 $. Une micro-sonde de 5 $ est possible uniquement avec données A+ confirmées et risque stressé ≤ 0,45 % NAV, une seule position, cadence d'entrée 60 min, en mode ML SHADOW. Le mode normal respecte un plafond stressé de 1,2 % par entrée, 3 % total. Les shorts non confirmés, squeezes, et trois pertes réalisées consécutives récentes déclenchent un blocage directionnel temporaire. Pas de pyramiding en SHADOW ou sous -6 % de drawdown. Les plafonds ne garantissent pas la perte maximale réelle en cas de gap/suspension.
+
+Audit détaillé sans écriture (lire uniquement le snapshot crypto, jamais le PEA) : `npx tsx scripts/audit-crypto-database.ts --cloud` ou `npx tsx scripts/audit-crypto-database.ts --file=data/crypto-sim.db`. Le rapport JSON distingue les trades réellement clôturés des intentions/rejeux ML. Ne jamais déposer `.env.local` ni le snapshot sur Git.
