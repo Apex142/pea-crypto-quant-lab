@@ -250,6 +250,7 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
   it("serves the last committed status while a cycle's newer snapshot is still uncommitted", async () => {
     const { GET } = await import("../src/app/api/crypto/autonomous/route");
     const { GET: getDashboard } = await import("../src/app/api/crypto/state/route");
+    const { GET: getLive } = await import("../src/app/api/crypto/live/route");
     const { withCryptoState } = await import("../src/lib/crypto/db/state-session");
     const { getCryptoDb } = await import("../src/lib/crypto/db/client");
     const { persistCryptoDbToCloud } = await import("../src/lib/crypto/db/cloud-sync");
@@ -275,6 +276,10 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
       const page = await dashboard();
       expect(page.status).toBe(200);
       expect((await page.json()).config.autonomous_brain).toBeUndefined();
+      const live = await getLive(new Request("https://example.test/api/crypto/live?refresh=0"));
+      expect(live.status).toBe(200);
+      expect(await live.json()).toMatchObject({ quotesCount: 0, portfolio: expect.any(Object) });
+      expect(state.remote.crypto.revision).toBe("1");
       expect(state.snapshotTransfers).toBe(1);
     } finally {
       resume();
@@ -297,13 +302,19 @@ describe("Serialized SQLite/Postgres persistence without partial confirmations",
     } finally { log.mockRestore(); }
   });
 
-  it("keeps live refresh=0 polling from saving an unchanged portfolio", async () => {
+  it("keeps default and refresh=0 live polling strictly read-only, even with no recent equity mark", async () => {
     const { GET } = await import("../src/app/api/crypto/live/route");
-    const poll = () => GET(new Request("https://example.test/api/crypto/live?refresh=0"));
-    expect((await poll()).status).toBe(200);
-    expect(state.remote.crypto.revision).toBe("2");
-    expect((await poll()).status).toBe(200);
-    expect(state.remote.crypto.revision).toBe("2");
+    const poll = (query = "?refresh=0") => GET(new Request(`https://example.test/api/crypto/live${query}`));
+    const initial = state.remote.crypto.sqlite_gzip;
+    for (const query of ["?refresh=0", "", "?refresh=0"]) {
+      const response = await poll(query);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ quotesCount: 0, portfolio: expect.any(Object) });
+      expect(state.remote.crypto.revision).toBe("1");
+      expect(state.remote.crypto.sqlite_gzip).toEqual(initial);
+    }
+    expect(state.snapshotTransfers).toBe(1);
+    expect(state.sql).not.toContain("BEGIN");
   });
 
   it("rejects concurrent access and never hydrates a DB while its first writer runs", async () => {

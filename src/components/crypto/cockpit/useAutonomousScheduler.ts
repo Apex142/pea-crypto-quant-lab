@@ -32,7 +32,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
   const runCycleRef = useRef<(fresh?: boolean, enable?: boolean) => Promise<void>>(async () => {});
   const refreshingLive = useRef(false);
 
-  const fetchLive = useCallback(async (refresh = true) => {
+  const fetchLive = useCallback(async (refresh = false) => {
     if (busyRef.current || refreshingLive.current) return;
     refreshingLive.current = true;
     try {
@@ -150,7 +150,7 @@ export function useAutonomousScheduler(onRefreshGlobal: () => Promise<void>) {
   runCycleRef.current = runAutonomousCycle;
 
   useEffect(() => {
-    fetchLive(true);
+    fetchLive(false);
     const t = setInterval(() => fetchLive(false), 25_000);
     return () => clearInterval(t);
   }, [fetchLive]);

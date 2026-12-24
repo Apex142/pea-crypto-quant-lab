@@ -30,34 +30,8 @@ export async function runFastSentinelCheck(db: Database.Database): Promise<FastS
   const projBefore = getPaperPortfolioProjection(db);
   const quotes = await refreshLiveBinanceQuotes(db);
 
-  const sigBySym = new Map(
-    quotes.map((q) => [
-      q.symbol.toUpperCase(),
-      {
-        assetKey: q.assetKey,
-        symbol: q.symbol,
-        binanceSymbol: q.binanceSymbol,
-        priceUsd: q.priceUsd,
-        change24hPct: q.change24hPct,
-        quoteVolume24hUsd: q.quoteVolume24hUsd,
-        rvol1h: 1,
-        rsi15m: 50,
-        aboveVwap15m: q.change24hPct >= 0,
-        atr4hPct: Math.max(2.0, q.range24hPct * 0.45),
-        aboveEma50_4h: q.change24hPct >= 0,
-        breakout4h: false,
-        breakdown4h: false,
-        chandelierStop4h: q.priceUsd * 0.94,
-        chandelierShortStop4h: q.priceUsd * 1.06,
-        explosiveScore: 50,
-        shortScore: 50,
-        action: "WATCH" as const,
-        reason: "Fast Sentinel check",
-      },
-    ])
-  );
-
-  const lockRes = applyMechanicalProfitLocks({ db, now, regime: "SENTINEL", sigBySym });
+  const sigBySym=new Map(quotes.map(q=>[q.symbol.toUpperCase(),q]));
+  const lockRes=applyMechanicalProfitLocks({db,now,regime:"SENTINEL",sigBySym,quoteOnly:true});
   const shock = assessBlackSwanShock({
     db,
     heldSymbols: projBefore.positions.map((p) => p.symbol),

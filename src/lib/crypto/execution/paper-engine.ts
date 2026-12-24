@@ -173,6 +173,8 @@ interface PaperOrderFields {
   dailyVol?: number;
   advUsd?: number;
   halfSpreadBps?: number;
+  /** Internal stop model only: all-in execution slippage relative to the live mid, not a second haircut. */
+  precomputedStopSlippageBps?: number;
   regime?: string;
   emotionalTag?: "CALME" | "PEUR" | "FOMO" | "IMPULSION";
   rationale?: string;
@@ -201,6 +203,7 @@ export function executePaperOrder(
   const halfSpreadBps = Number.isFinite(quotedHalfSpread) && quotedHalfSpread >= 0 ? quotedHalfSpread : PAPER_DEFAULT_HALF_SPREAD_BPS;
 
   const isOpening = input.side === "BUY" || input.side === "SHORT";
+  if(input.precomputedStopSlippageBps!==undefined&&(isOpening||!input.closeAll||input.orderType!=="MARKET"||!Number.isFinite(input.precomputedStopSlippageBps)||input.precomputedStopSlippageBps<0||input.precomputedStopSlippageBps>1000)) throw new Error("Friction de stop interne invalide");
   const notionalUsd = input.notionalUsd ?? 0;
   if (!input.closeAll && (!Number.isFinite(notionalUsd) || notionalUsd <= 0)) {
     throw new Error("Saisis un montant d’ordre simulé positif.");
@@ -260,7 +263,7 @@ export function executePaperOrder(
       throw new Error(`Aucune position simulée sur ${input.symbol} à clôturer (Spot-only, 0 short nu).`);
     }
 
-    const slippageBps = computeRealisticSlippageBps({
+    const slippageBps = input.precomputedStopSlippageBps ?? computeRealisticSlippageBps({
       halfSpreadBps,
       dailyVol: input.dailyVol ?? 0.04,
       notionalUsd: input.closeAll ? atomicToFloat(heldAtomic.toString()) * refPrice : notionalUsd,

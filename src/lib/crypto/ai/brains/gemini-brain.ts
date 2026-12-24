@@ -43,7 +43,7 @@ export class GeminiBrainStrategy implements ITradingBrainStrategy {
 
     const requestedLane = ctx.analysisPriority ?? "routine";
     const { text, modelUsed } = await generate(requestedLane).catch(error => {
-      if (error instanceof GeminiBudgetError && requestedLane !== "routine" && /journalier atteint|Budgets des modèles/.test(error.message)) return generate("routine");
+      if (!ctx.advisoryOnly && error instanceof GeminiBudgetError && requestedLane !== "routine" && /journalier atteint|Budgets des modèles/.test(error.message)) return generate("routine");
       throw error;
     });
     const output = parseAutonomousDecision(text);

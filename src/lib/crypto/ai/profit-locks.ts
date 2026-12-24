@@ -14,9 +14,10 @@ export function applyMechanicalProfitLocks(params: {
   db: Database.Database;
   now: string;
   regime: string;
-  sigBySym: Map<string, IntradayBreakoutSignal>;
+  sigBySym: ReadonlyMap<string, Pick<IntradayBreakoutSignal,"priceUsd"|"quoteVolume24hUsd"> & Partial<IntradayBreakoutSignal>>;
+  quoteOnly?: boolean;
 }): { actionsExecuted: string[]; ordersExecuted: number } {
-  const { db, now, regime, sigBySym } = params;
+  const { db, now, regime, sigBySym, quoteOnly=false } = params;
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
   const proj = getPaperPortfolioProjection(db);
@@ -63,7 +64,13 @@ export function applyMechanicalProfitLocks(params: {
       actionsExecuted.push(note);
     };
 
-    if (!isShort) {
+    if (quoteOnly || sig.hasCompleteHistory===false || !Number.isFinite(sig.atr4hPct)) {
+      // A quote is sufficient for an existing-stop check and a conservative price-only breakeven, not ATR inference.
+      if (initialStop>0 && rMultiple>=1.6) {
+        const be=entry*(isShort?0.995:1.005);
+        if(isShort?liveP<be:liveP>be) updateMonotonicStop(be,`[Sentinel breakeven] ${pos.symbol} stop ${be.toPrecision(5)} $.`);
+      }
+    } else if (!isShort) {
       if (rMultiple >= 4.0) {
         const trail = Math.max(entry + 2.4 * unitR, liveP - 1.6 * atrAbs);
         updateMonotonicStop(trail, `[Runner LONG +${rMultiple.toFixed(1)}R] Stop ${pos.symbol} verrouillé (+2.4R / 1.6×ATR) à ${trail.toPrecision(5)} $.`);
@@ -89,7 +96,7 @@ export function applyMechanicalProfitLocks(params: {
 
     const stopBreached = lockedStop > 0 && (isShort ? liveP >= lockedStop : liveP <= lockedStop);
     const defensiveBearCut =
-      !isShort &&
+      !quoteOnly && sig.hasCompleteHistory!==false && !isShort &&
       regime === "DEFENSIVE_CASH" &&
       ((pos.unrealizedPnlPct <= -2.2 && Boolean(sig && !sig.aboveEma50_4h && !sig.aboveVwap15m)) ||
         (!sig && pos.unrealizedPnlPct <= -3.5));
@@ -110,7 +117,8 @@ export function applyMechanicalProfitLocks(params: {
           side: isShort ? "COVER" : "SELL",
           orderType: "MARKET",
           closeAll: true,
-          currentPriceUsd: fill.executablePriceUsd,
+          currentPriceUsd: liveP,
+          precomputedStopSlippageBps: fill.implementationShortfallBps,
           regime,
           riskProfile: "CONVEXITY",
           rationale: stopBreached

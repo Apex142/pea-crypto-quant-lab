@@ -1,5 +1,6 @@
-import { withCryptoRoute, withCryptoState } from "@/lib/crypto/db/state-session";
+import { withCommittedCryptoRoute, withCryptoRoute, withCryptoState } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
+import type Database from "better-sqlite3";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
 import {
@@ -12,25 +13,11 @@ import { verifyMutationRequest } from "@/lib/security/api-auth";
 
 export const dynamic = "force-dynamic";
 
-async function GETHandler(req: Request) {
+function liveResponse(db: Database.Database, updatedAt: string | null, quotesCount = 0) {
+  const portfolio = getPaperPortfolioProjection(db);
+  const lastHist = db.prepare("SELECT recorded_at FROM paper_equity_history ORDER BY id DESC LIMIT 1")
+    .get() as { recorded_at: string } | undefined;
   try {
-    const db = getCryptoDb();
-    const url = new URL(req.url);
-    const refreshPrices = url.searchParams.get("refresh") !== "0";
-
-    const quotesCount = refreshPrices
-      ? await withCryptoState(async () => refreshLiveBinanceQuotes(db).then(quotes => quotes.length).catch(() => 0), true)
-      : 0;
-
-    const portfolio = getPaperPortfolioProjection(db);
-    const lastHist = db
-      .prepare("SELECT recorded_at FROM paper_equity_history ORDER BY id DESC LIMIT 1")
-      .get() as { recorded_at: string } | undefined;
-    const elapsedSec = lastHist ? (Date.now() - new Date(lastHist.recorded_at).getTime()) / 1000 : 9999;
-    if (elapsedSec >= 60) {
-      await withCryptoState(async () => recordLiveEquitySnapshot(db, portfolio, "LIVE_MARK"), true);
-    }
-
     const resetRow = db
       .prepare(
         `SELECT MAX(created_at) AS since_at FROM paper_ledger_entries
@@ -55,13 +42,29 @@ async function GETHandler(req: Request) {
       .all();
 
     return NextResponse.json({
-      liveUpdatedAt: new Date().toISOString(),
+      liveUpdatedAt: updatedAt ?? lastHist?.recorded_at ?? null,
       quotesCount,
       portfolio,
       equityHistory,
       autopilotLogs,
       tracker30d: compute30DayOperationalTracker(db, portfolio),
     });
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur live crypto" }, { status: 500 });
+  }
+}
+
+async function refreshHandler() {
+  try {
+    const db = getCryptoDb();
+    const quotesCount = await withCryptoState(async () => refreshLiveBinanceQuotes(db).then(quotes => quotes.length).catch(() => 0), true);
+    const lastHist = db.prepare("SELECT recorded_at FROM paper_equity_history ORDER BY id DESC LIMIT 1")
+      .get() as { recorded_at: string } | undefined;
+    const elapsedSec = lastHist ? (Date.now() - new Date(lastHist.recorded_at).getTime()) / 1000 : 9999;
+    if (elapsedSec >= 60) {
+      await withCryptoState(async () => recordLiveEquitySnapshot(db, getPaperPortfolioProjection(db), "LIVE_MARK"), true);
+    }
+    return liveResponse(db, new Date().toISOString(), quotesCount);
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Erreur live crypto" }, { status: 500 });
   }
@@ -110,6 +113,11 @@ async function POSTHandler(req: Request) {
   }
 }
 
-export const GET = withCryptoRoute(GETHandler);
+// Dashboard reads never acquire a cloud writer lock or persist equity marks.
+// A deliberate refresh retains the existing fresh-quotes behavior.
+const committedGet = withCommittedCryptoRoute(liveResponse);
+const refreshedGet = withCryptoRoute(refreshHandler);
+export const GET = (req: Request) => new URL(req.url).searchParams.get("refresh") === "1"
+  ? refreshedGet(req) : committedGet(req);
 
 export const POST = withCryptoRoute(POSTHandler, true);

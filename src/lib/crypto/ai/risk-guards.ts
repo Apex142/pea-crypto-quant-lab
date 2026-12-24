@@ -11,6 +11,8 @@ import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { AutonomousDecisionOutput, OrderBookMicro } from "./brains/types";
 import { readClosedLifecycles, directionalLossPause } from "../execution/trade-lifecycles";
 import { entrySignalReason, entryRiskEnvelope } from "../quant/entry-risk-envelope";
+import { realizedEntryReason } from "../quant/realized-entry-policy";
+import { isExternalBrain } from "./operational-brain";
 import { operationalPrediction, operationalSizing } from "./operational-ml";
 export { applyMechanicalProfitLocks } from "./profit-locks";
 /** Exits bypass entry guards. Openings share the same checks across all brains. */
@@ -32,7 +34,8 @@ export function executeValidatedDecisions(params: {
   const socialMood = loadCachedSocialMoodSnapshot(db);
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
-  const closed = readClosedLifecycles(db);
+  if(isExternalBrain(brainUsed)) return {ordersExecuted,actionsExecuted:["Avis externe non exécutable : ordre bloqué par gouvernance."]};
+  let closed = readClosedLifecycles(db);
   const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
   const shortArm = mlModel.bandit?.arms.find((a) => a.arm === "BREAKDOWN_SHORT");
   const shortBanditBleeding = Boolean(
@@ -55,12 +58,13 @@ export function executeValidatedDecisions(params: {
           clientRequestId: `AI_CLOSE_${sym}_${Math.floor(Date.now() / 300_000)}`,
           assetKey: pos.assetKey, symbol: pos.symbol,
           side: pos.direction === "SHORT" ? "COVER" : "SELL", orderType: "MARKET",
-          closeAll: true, currentPriceUsd: liveP,
+          closeAll: true, currentPriceUsd: liveP, advUsd:sig.quoteVolume24hUsd, dailyVol:sig.atr4hPct*0.0155,
           regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
           rationale: `[IA ${brainUsed}] ${dec.quant_reason} | Actu: ${dec.news_factor}`.slice(0, 480),
         });
         ordersExecuted++;
         actionsExecuted.push(res.message);
+        closed=readClosedLifecycles(db);
       } catch (err) {
         actionsExecuted.push(`Clôture ${sym} refusée : ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -88,7 +92,6 @@ export function executeValidatedDecisions(params: {
     }
     const secCheck = checkSectorDiversification(liveProj.positions, sym, 2);
     if (!secCheck.allowed) { reject("concentration sectorielle", secCheck.reason!); continue; }
-
     const logBlock = (s: "LONG" | "SHORT", feat: MlFeatureVector, reason: string) => {
       reject(reason.match(/^\[([^\]]+)\]/)?.[1] ?? "filtre d'exécution", reason);
       if (sig && !params.blockReasons) {
@@ -98,10 +101,8 @@ export function executeValidatedDecisions(params: {
         });
       }
     };
-
     const ob = orderBooks.get(sig?.binanceSymbol ?? "");
     const isCapitulation = side === "LONG" && currentFearGreed <= 15 && (ob?.bidAskImbalance ?? 0) >= 0.25 && dec.conviction_0_100 >= 75 && Boolean(sig?.aboveVwap15m) && liveProj.positions.length === 0;
-
     if (side === "SHORT" && (!sig || sig.aboveEma50_4h)) {
       reject("tendance 4 h", `[Garde-Fou Quant] SHORT ${sym} bloqué (au-dessus EMA50 4h ou hors scanner).`);
       continue;
@@ -114,9 +115,10 @@ export function executeValidatedDecisions(params: {
       if (sig) actionsExecuted.push(`[Garde-Fou Éligibilité] ${dec.action} ${sym} bloqué (${sig.reason}).`);
       continue;
     }
-
     const signalReason = entrySignalReason(sig, side, btcChg);
     if (signalReason || directionalLossPause(closed, side)) { reject("validation directionnelle", `[Garde Directionnel] ${sym} bloqué : ${signalReason ?? "3 pertes réalisées consécutives, pause 60 min"}.`); continue; }
+    const evidenceReason=realizedEntryReason({db,portfolio:liveProj,signal:sig,side,orderBook:ob,closed});
+    if(evidenceReason){reject("discipline réalisée",`[Discipline] ${sym} : ${evidenceReason}.`);continue;}
     const feat = getFeatures(sig);
     // F2 — Choppiness & Kaufman Efficiency Ratio Shield (eliminates whipsaw fee bleed in pure chop)
     if (sig.isChopShieldActive && !isCapitulation) {
@@ -124,7 +126,6 @@ export function executeValidatedDecisions(params: {
       continue;
     }
     const { expRet, probs } = operationalPrediction(mlModel, feat, side);
-
     // Codex Priority #2: Real Execution Cost & Spread Guard
     const costGuard = assessPreTradeExecutionCost({
       signal: sig, side, orderBook: ob, fundingPct: feat.fundingPct,
@@ -132,14 +133,12 @@ export function executeValidatedDecisions(params: {
       expectedRawReturnPct: expRet.expectedRawReturnPct,
     });
     if (!costGuard.allowed) { logBlock(side, feat, costGuard.reason!); continue; }
-
     // Codex Priority #3: Portfolio Covariance/Vol Budget & Continuous Drawdown Throttle g(D)*m_t
     const portBudget = computePortfolioRiskBudget({
       portfolio: liveProj, sigBySym, candidateAtr4hPct: sig.atr4hPct,
       candidateWeightFrac: Math.min(0.20, Math.max(0, dec.allocation_pct / 100)), candidateSide: side,
     });
     if (portBudget.circuitBreakerActive) { logBlock(side, feat, portBudget.reason); continue; }
-
     if (side === "SHORT") {
       if ((currentFearGreed <= 15 && btcChg >= 2.0) || btcChg >= 3.5) { logBlock("SHORT", feat, `[Garde Anti-Squeeze] SHORT ${sym} bloqué (BTC +${btcChg.toFixed(1)} %, F&G ${currentFearGreed}/100).`); continue; }
       if (shortBanditBleeding && !sig.breakdown4h) { logBlock("SHORT", feat, `[Garde Bandit UCB1] SHORT faible ${sym} bloqué (BREAKDOWN_SHORT ${shortArm?.discountedWinRatePct}% WR).`); continue; }
@@ -150,19 +149,16 @@ export function executeValidatedDecisions(params: {
       if (longBanditBleeding && !(sig.breakout4h && sig.explosiveScore >= 75) && !isCapitulation) { logBlock("LONG", feat, `[Garde Bandit UCB1] LONG faible ${sym} bloqué (MOMENTUM_LONG ${longArm?.discountedWinRatePct}% WR).`); continue; }
       if (mlModel.promotionStatus === "ACTIVE" && expRet.expectedNetReturnPct <= -0.45 && !isCapitulation) { logBlock("LONG", feat, `[Garde ML Actif] Achat ${sym} bloqué : E[r] net ${expRet.expectedNetReturnPct}%.`); continue; }
     }
-
     const hyst = passesTurnoverHysteresis({
       mlActive: mlModel.promotionStatus === "ACTIVE" && !isCapitulation,
       expectedNetReturnPct: expRet.expectedNetReturnPct,
       probEdge: side === "SHORT" ? probs.edgeShort : probs.edgeLong,
     });
     if (!hyst.passed) { logBlock(side, feat, hyst.reason!); continue; }
-
     const maxAlloc = side === "LONG" && isCapitulation ? 15 : 20;
     const stopDist = side === "SHORT"
       ? Math.max(0.025, (sig.chandelierShortStop4h - sig.priceUsd) / sig.priceUsd)
       : Math.max(0.025, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
-
     const socialAgeMin = socialMood ? (Date.now() - Date.parse(socialMood.observedAt)) / 60_000 : 999;
     const socialFresh = Boolean(socialMood && Number.isFinite(socialAgeMin) && socialAgeMin >= -5 && socialAgeMin <= 90 && socialMood.summary.effectiveSampleSize >= 5);
     const crowdingScale = side === "LONG" && socialFresh && socialMood?.summary.crowdingEuphoriaFlag ? 0.75 : 1.0;

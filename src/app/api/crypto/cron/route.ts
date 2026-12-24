@@ -1,7 +1,7 @@
 import { withCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import { getCryptoDb } from "@/lib/crypto/db/client";
-import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud } from "@/lib/crypto/db/cloud-sync";
+import { hydrateCryptoDbFromCloud, persistCryptoDbToCloud, isCloudPostgresConfigured } from "@/lib/crypto/db/cloud-sync";
 import { runAutonomousAiTradingCycle } from "@/lib/crypto/ai/autonomous-agent";
 import { getAutonomousControlState, setAutonomousControlState } from "@/lib/crypto/ai/autonomous-state";
 import { runFastSentinelCheck } from "@/lib/crypto/execution/fast-sentinel";
@@ -30,6 +30,7 @@ async function GETHandler(req: Request, pulse?: MarketPulse) {
 
     const fenceToken = undefined;
     const hydration = await hydrateCryptoDbFromCloud();
+    if(hydration.error) return NextResponse.json({ok:false,error:"Hydratation cloud impossible, cycle annule."},{status:503});
     const db = getCryptoDb();
     const control = getAutonomousControlState(db);
 
@@ -44,7 +45,7 @@ async function GETHandler(req: Request, pulse?: MarketPulse) {
       });
     }
 
-    const cloudEnabled = Boolean(process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim());
+    const cloudEnabled = isCloudPostgresConfigured();
 
     if (sentinelOnly) {
       const sentinel = await runFastSentinelCheck(db);
@@ -116,9 +117,9 @@ async function GETHandler(req: Request, pulse?: MarketPulse) {
 
 const regular = withCryptoRoute((req:Request)=>GETHandler(req), false);
 export async function GET(req:Request) {
-  if(new URL(req.url).searchParams.get("mode")!=="probe") return regular(req);
   const auth=verifyCronRequest(req);
   if(!auth.ok) return NextResponse.json({error:auth.error},{status:auth.status??401});
+  if(new URL(req.url).searchParams.get("mode")!=="probe") return regular(req);
   try {
     const pulse=await probeCloudMarket();
     if(!pulse) return NextResponse.json({ok:true,skipped:true,reason:"Probe cloud non configuré"});

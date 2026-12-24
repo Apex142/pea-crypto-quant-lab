@@ -1,5 +1,22 @@
 import type Database from "better-sqlite3";
-export interface ClosedLifecycle { symbol:string; direction:"LONG"|"SHORT"; openedAt:string; closedAt:string; netUsd:number; feesUsd:number; brain:string; exitReason?:string; }
+export interface ClosedLifecycle { symbol:string; direction:"LONG"|"SHORT"; openedAt:string; closedAt:string; netUsd:number; feesUsd:number; brain:string; exitReason?:string; exitBrain?:string; exitCategory?:string; }
+function orderBrain(rationale:string,clientRequestId:string):string {
+  const match=/^\[IA ([A-Za-z0-9._-]+)/.exec(rationale)?.[1];
+  if(match)return match;
+  if(clientRequestId.startsWith("AI_MECH_")) return "MECHANICAL";
+  if(clientRequestId.startsWith("CONVEX")) return "CONVEX";
+  if(clientRequestId.startsWith("AUTOPILOT")) return "AUTOPILOT";
+  return "OTHER";
+}
+function exitCategory(rationale:string,clientRequestId:string):string {
+  const combined=`${clientRequestId} ${rationale}`;
+  if(/GAP/.test(combined))return "GAP_STOP";
+  if(/AI_MECH_STOP|R-Unit|Chandelier Stop/i.test(combined))return "STOP";
+  if(/anti.squeeze|short squeeze/i.test(combined))return "SQUEEZE";
+  if(/AI_MECH_BEAR|Protection cash|Bouclier Bear/i.test(combined))return "DEFENSIVE";
+  if(/CONVEX_ROT|Rotation/i.test(combined))return "ROTATION";
+  return "DISCRETIONARY_OR_OTHER";
+}
 /** Actual filled orders with ledger P&L, including entry and exit fees; partial closes remain one lifecycle. */
 export function readClosedLifecycles(db:Database.Database): ClosedLifecycle[] {
   const rows=db.prepare(`SELECT o.asset_key,o.symbol,o.side,o.filled_qty_atomic,o.created_at,o.client_request_id,o.rationale,e.id AS entry_id,
@@ -13,14 +30,14 @@ export function readClosedLifecycles(db:Database.Database): ClosedLifecycle[] {
     if(qty<=0n||row.entry_id===null) continue;
     if(row.side==="BUY"||row.side==="SHORT"){
       const direction=row.side==="BUY"?"LONG":"SHORT";
-      const item=open.get(row.asset_key)??{qty:0n,trade:{symbol:row.symbol,direction,openedAt:row.created_at,closedAt:"",netUsd:0,feesUsd:0,brain:/^\[IA ([^\] •]+)/.exec(row.rationale??"")?.[1]??(row.client_request_id.startsWith("CONVEX")?"CONVEX":"OTHER")}};
+      const item=open.get(row.asset_key)??{qty:0n,trade:{symbol:row.symbol,direction,openedAt:row.created_at,closedAt:"",netUsd:0,feesUsd:0,brain:orderBrain(row.rationale??"",row.client_request_id)}};
       if(item.trade.direction!==direction) continue;
       item.qty+=qty;item.trade.feesUsd+=row.fees/1e6;item.trade.netUsd-=row.fees/1e6;open.set(row.asset_key,item);
     } else {
       const item=open.get(row.asset_key);
       if(!item||qty>item.qty||(row.side==="SELL"?"LONG":"SHORT")!==item.trade.direction) continue;
       item.qty-=qty;item.trade.feesUsd+=row.fees/1e6;item.trade.netUsd+=(row.pnl-row.fees)/1e6;
-      if(item.qty===0n){item.trade.closedAt=row.created_at;item.trade.exitReason=(row.rationale??row.client_request_id).slice(0,200);closed.push(item.trade);open.delete(row.asset_key);}
+      if(item.qty===0n){item.trade.closedAt=row.created_at;item.trade.exitReason=(row.rationale??row.client_request_id).slice(0,400);item.trade.exitBrain=orderBrain(row.rationale??"",row.client_request_id);item.trade.exitCategory=exitCategory(row.rationale??"",row.client_request_id);closed.push(item.trade);open.delete(row.asset_key);}
     }
   }
   return closed;

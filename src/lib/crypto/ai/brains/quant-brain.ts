@@ -10,6 +10,7 @@ export interface QuantDecisionParams {
   btcChange24hPct: number;
   signals: IntradayBreakoutSignal[];
   mlModel?: OnlineMlModelSummary;
+  balancedCandidates?: boolean;
 }
 
 const isShortArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "BREAKDOWN_SHORT"); return Boolean(m?.promotionStatus === "ACTIVE" && a && a.pulls >= 6 && a.discountedWinRatePct < 35 && a.avgNetReturnPct <= -0.5); };
@@ -32,9 +33,12 @@ function buildPositionDecisions(params: QuantDecisionParams, shortBleeding: bool
         (sig?.aboveVwap15m && pos.unrealizedPnlPct <= -0.8) ||
         marketRallySqueeze ||
         banditShortCut);
-    const longCrashRisk = !isShort && regime === "DEFENSIVE_CASH" && pos.unrealizedPnlPct <= -2.0;
+    const structureKnown=Boolean(sig&&sig.hasCompleteHistory!==false);
+    const governedShortReversal=structureKnown&&Boolean(sig?.aboveVwap15m)&&(Boolean(sig?.aboveEma50_4h)||marketRallySqueeze||pos.unrealizedPnlPct<=-0.8);
+    const longCrashRisk = !isShort && regime === "DEFENSIVE_CASH" && pos.unrealizedPnlPct <= -2.0 &&
+      (!params.balancedCandidates||(structureKnown&&!sig!.aboveEma50_4h&&!sig!.aboveVwap15m));
 
-    if (shortSqueezeRisk) {
+    if (shortSqueezeRisk && (!params.balancedCandidates||governedShortReversal)) {
       const reasonDetail = marketRallySqueeze
         ? `rally BTC +${btcChange24hPct.toFixed(1)} % / ${pos.symbol} +${(sig?.change24hPct ?? 0).toFixed(1)} %`
         : banditShortCut
@@ -126,7 +130,7 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
       }
     }
 
-    const remainingSlots = slots - decisions.filter((d) => d.action === "BUY").length;
+    const remainingSlots = params.balancedCandidates ? slots : slots - decisions.filter((d) => d.action === "BUY").length;
     // Anti-repeat-mistake gate: NEVER open new SHORTs into a >= +2.2% BTC rally, and tighten heavily if BREAKDOWN_SHORT is bleeding
     if (remainingSlots > 0 && btcChange24hPct < 1.0) {
       const shorts = signals
@@ -180,7 +184,6 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
     decisions,
   };
 }
-
 export class QuantBrainStrategy implements ITradingBrainStrategy {
   readonly id = "QUANT";
   isAvailable(): boolean { return true; }

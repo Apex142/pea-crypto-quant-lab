@@ -3,6 +3,7 @@ import { withCryptoTransaction } from "../db/client";
 import { PAPER_MIN_ENTRY_USD, PAPER_TAKER_FEE_BPS, PAPER_DEFAULT_HALF_SPREAD_BPS } from "./paper-order-policy";
 import { executePaperOrder, getPaperPortfolioProjection, PaperPortfolioProjection } from "./paper-engine";
 import { entrySignalReason, entryRiskEnvelope } from "../quant/entry-risk-envelope";
+import { realizedEntryReason } from "../quant/realized-entry-policy";
 import { readClosedLifecycles, directionalLossPause } from "./trade-lifecycles";
 import { selectDeepScanQuotes } from "./scan-selection";
 import {
@@ -72,7 +73,8 @@ export async function runLiveAutoPilotCycle(
 
   for (const pos of projBefore.positions) {
     const sig = sigByKey.get(pos.assetKey);
-    const livePrice = sig?.priceUsd ?? pos.lastPriceUsd;
+    if(!sig||!Number.isFinite(sig.priceUsd)||sig.priceUsd<=0) continue;
+    const livePrice = sig.priceUsd;
     const isShort = pos.direction === "SHORT";
     const currentStop = pos.stopLossUsd ?? 0;
     let activeStop = currentStop;
@@ -143,7 +145,7 @@ export async function runLiveAutoPilotCycle(
       const liveProj = getPaperPortfolioProjection(db);
       const riskFrac = Math.max(0.03, (sig.priceUsd - sig.chandelierStop4h) / sig.priceUsd);
       const roundTripBaseCost = 2 * (PAPER_TAKER_FEE_BPS + PAPER_DEFAULT_HALF_SPREAD_BPS) / 10_000;
-      if (entrySignalReason(sig,"LONG",btcChg)) continue;
+      if (entrySignalReason(sig,"LONG",btcChg) || realizedEntryReason({db,portfolio:liveProj,signal:sig,side:"LONG",closed:readClosedLifecycles(db)})) continue;
       const desired = Math.floor(Math.min(liveProj.cashUsd * 0.95, liveProj.totalEquityUsd * 0.20, (liveProj.totalEquityUsd * 0.012) / (riskFrac + roundTripBaseCost)) * 100) / 100;
       const notional = entryRiskEnvelope({portfolio:liveProj,signal:sig,side:"LONG",roundTripCostPct:roundTripBaseCost*100,requestedPct:20,admissibleUsd:desired,shadow:false,recentOpening:false}).notionalUsd;
       if (notional >= PAPER_MIN_ENTRY_USD) {
