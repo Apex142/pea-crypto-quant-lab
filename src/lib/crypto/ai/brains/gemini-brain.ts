@@ -59,7 +59,7 @@ export class GeminiBrainStrategy implements ITradingBrainStrategy {
       jsonMode: true,
       responseJsonSchema: advisory ? ADVISORY_JSON_SCHEMA : AUTONOMOUS_JSON_SCHEMA,
       quotaDb: this.quotaDb,
-      quality: ctx.analysisPriority === "emergency" ? "priority" : ctx.analysisPriority ?? "routine",
+      quality: advisory ? "routine" : ctx.analysisPriority === "emergency" ? "priority" : ctx.analysisPriority ?? "routine",
       budgetLane,
       maxOutputTokens: advisory ? 350 : 4096,
       validateText: advisory ? parseAdvisoryDecision : parseAutonomousDecision,

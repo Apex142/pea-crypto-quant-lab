@@ -67,7 +67,7 @@ export async function runAutonomousAiTradingCycle(
     return Number.isFinite(pulse) ? [[q.assetKey, pulse!] as const] : previous ? [[q.assetKey, (q.priceUsd / previous - 1) * 100] as const] : [];
   }));
   const sectorPerf24h = computeSectorPerf24h(quotes);
-  emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 24...`, 30);
+  emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 30...`, 30);
   const newsWithCap = maybeRefreshNewsAndMacro(
     db, quotes.slice(0, 8).map(q => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
   ).catch(() => false);

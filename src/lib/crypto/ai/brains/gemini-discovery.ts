@@ -145,6 +145,8 @@ export async function generateWithActiveGemini(params: {
     } catch {
       errors.push(`${model} : réponse réseau indisponible`);
       state.modelPauses[model] = { until: Date.now() + 15 * 60_000, reason: "Gemini indisponible (réseau)" };
+      saveGeminiAvailability(state, quotaDb);
+      if (totalBudget - (Date.now() - startedAt) >= 2_500) continue;
       break;
     }
     if (!response.ok) {
