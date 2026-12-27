@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getCryptoDb } from "@/lib/crypto/db/client";
 import { hydrateCryptoDbFromCloud } from "@/lib/crypto/db/cloud-sync";
 import { executePaperOrder, resetPaperPortfolio } from "@/lib/crypto/execution/paper-engine";
+import { EXCHANGE_VENUES, isValidExchangeVenueId, setActiveExchangeVenue } from "@/lib/crypto/execution/exchange-venues";
 import { buildScienceSnapshot, getAssetRow } from "@/lib/crypto/analysis";
 import { getCryptoBars } from "@/lib/crypto/providers/market";
 import { verifyMutationRequest } from "@/lib/security/api-auth";
@@ -39,6 +40,12 @@ async function POSTHandler(req: Request) {
       const { capitalUsd } = ResetSchema.parse(body);
       resetPaperPortfolio(db, capitalUsd);
       return NextResponse.json({ ok: true, message: `Portefeuille virtuel réinitialisé à ${capitalUsd} $.` });
+    }
+    if (body?.action === "set_venue") {
+      const venueId = String(body?.venueId ?? "");
+      if (!isValidExchangeVenueId(venueId)) throw new Error("Place d'échange inconnue.");
+      const venue = setActiveExchangeVenue(db, venueId);
+      return NextResponse.json({ ok: true, venue, venues: Object.values(EXCHANGE_VENUES), message: `Place simulée activée : ${venue.label} (${venue.takerFeeBps} bps taker, min ${venue.minOrderUsd} $, ${venue.allowShort ? "Long+Short" : "Spot-only"}).` });
     }
 
     const o = OrderSchema.parse(body);

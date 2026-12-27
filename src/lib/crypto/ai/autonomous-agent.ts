@@ -8,6 +8,7 @@ import { fetchSqueezeMetricsBatch } from "../quant/squeeze-alpha";
 import { assessBlackSwanShock } from "../news/shock-detector";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
+import { getActiveExchangeVenue } from "../execution/exchange-venues";
 import {
   compute30DayOperationalTracker,
   recordLiveEquitySnapshot,
@@ -124,7 +125,7 @@ export async function runAutonomousAiTradingCycle(
   const brainContext:BrainExecutionContext = {
     deadlineAtMs: Date.parse(now) + 36_000, prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
     analysisPriority: options.marketPulse?.urgent || blackSwanShock.severity === "CRITICAL_FLASH_SHIELD" || Math.abs(btcReturn15m) >= 2.5 ? "emergency" : priorityAnalysis ? "priority" : "routine",
-    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, emit,
+    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, allowShort: getActiveExchangeVenue(db).allowShort, emit,
   };
   const {output:aiOut,brainUsed}=governedQuantDecision(brainContext);
   aiOut.regime_assessment = mechScan.regime;

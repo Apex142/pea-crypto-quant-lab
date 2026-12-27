@@ -15,8 +15,8 @@ export function entrySignalReason(signal:IntradayBreakoutSignal,side:Side,btc24h
   return null;
 }
 /** Hard stress-risk envelope after all existing sizing reductions. No generic minimum-size rounding. */
-export function entryRiskEnvelope(p:{portfolio:PaperPortfolioProjection;signal:IntradayBreakoutSignal;side:Side;orderBook?:OrderBookMicro;roundTripCostPct:number;requestedPct:number;admissibleUsd:number;shadow:boolean;recentOpening:boolean}):{notionalUsd:number;reason:string} {
-  const {portfolio:port,signal:s,side,orderBook:ob}=p, eq=port.totalEquityUsd;
+export function entryRiskEnvelope(p:{portfolio:PaperPortfolioProjection;signal:IntradayBreakoutSignal;side:Side;orderBook?:OrderBookMicro;roundTripCostPct:number;requestedPct:number;admissibleUsd:number;shadow:boolean;recentOpening:boolean;minOrderUsd?:number}):{notionalUsd:number;reason:string} {
+  const {portfolio:port,signal:s,side,orderBook:ob}=p, eq=port.totalEquityUsd, minUsd=p.minOrderUsd??PAPER_MIN_ENTRY_USD;
   const recovery=port.drawdownFromInitialPct<=-15, stop=side==="LONG"?s.chandelierStop4h:s.chandelierShortStop4h;
   const dist=side==="LONG"?(s.priceUsd-stop)/s.priceUsd:(stop-s.priceUsd)/s.priceUsd;
   const fail=(reason:string)=>({notionalUsd:0,reason});
@@ -37,10 +37,10 @@ export function entryRiskEnvelope(p:{portfolio:PaperPortfolioProjection;signal:I
     const bookOk=Boolean(ob&&Number.isFinite(ob.spreadBps)&&ob.spreadBps>=0&&ob.spreadBps<=25&&Number.isFinite(ob.bidAskImbalance)&&(side==="LONG"?ob.bidAskImbalance>=0.05:ob.bidAskImbalance<=-0.05));
     const sameSector=port.positions.some(pos=>getAssetSector(pos.symbol)===getAssetSector(s.symbol));
     if(port.positions.length>=2||sameSector||p.recentOpening||!trend||score<72||(s.rvol1h<1.25&&!s.earlyBreakout15m)||!bookOk||p.requestedPct<10) return fail("Récupération : max 2 positions secteurs distincts, signal A+, carnet confirmé, pause 60 min");
-    const microStressPct=(PAPER_MIN_ENTRY_USD*stressedFrac)/eq;
-    if(normal<PAPER_MIN_ENTRY_USD&&p.shadow&&port.cashUsd*0.96>=PAPER_MIN_ENTRY_USD&&microStressPct<=0.0085&&existingRisk+PAPER_MIN_ENTRY_USD*stressedFrac<=eq*0.015) {
-      return {notionalUsd:PAPER_MIN_ENTRY_USD,reason:`Micro-sonde au minimum réel, stress estimé ${(100*microStressPct).toFixed(2)} % NAV`};
+    const microStressPct=(minUsd*stressedFrac)/eq;
+    if(normal<minUsd&&p.shadow&&port.cashUsd*0.96>=minUsd&&microStressPct<=0.0085&&existingRisk+minUsd*stressedFrac<=eq*0.015) {
+      return {notionalUsd:minUsd,reason:`Micro-sonde au minimum réel (${minUsd} $), stress estimé ${(100*microStressPct).toFixed(2)} % NAV`};
     }
   }
-  return normal>=PAPER_MIN_ENTRY_USD?{notionalUsd:normal,reason:`Risque stressé ${(100*normal*stressedFrac/eq).toFixed(2)} % NAV`}:fail(`Taille admissible ${Math.max(0,normal).toFixed(2)} $ < ${PAPER_MIN_ENTRY_USD} $ ; cap risque stressé ${Math.max(0,cap).toFixed(2)} $`);
+  return normal>=minUsd?{notionalUsd:normal,reason:`Risque stressé ${(100*normal*stressedFrac/eq).toFixed(2)} % NAV`}:fail(`Taille admissible ${Math.max(0,normal).toFixed(2)} $ < ${minUsd} $ ; cap risque stressé ${Math.max(0,cap).toFixed(2)} $`);
 }

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { BrainMode, CycleProgressState, fmtCountdown, fmtLocalTime, fmtUsd, LiveBannerAlert } from "./cockpit-utils";
 import { LiveAlertBar, LiveCycleProgressBox, LivePriceTape } from "./LiveTapeAndProgress";
+import { ExchangeVenueSelector } from "./ExchangeVenueSelector";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 interface LiveEquityBannerProps {
@@ -104,6 +105,7 @@ export default function LiveEquityBanner(p: LiveEquityBannerProps) {
             <span>Investi : <strong className="text-slate-200">{p.proj ? fmtUsd(p.livePositionsValueUsd) : "—"}</strong></span>
             <span>Frais simulés : <strong className="text-slate-200">{p.proj ? fmtUsd(p.proj.totalFeesUsd) : "—"}</strong></span>
           </div>
+          <ExchangeVenueSelector />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

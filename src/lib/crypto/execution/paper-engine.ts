@@ -9,6 +9,7 @@ import {
 } from "../db/client";
 import { computeRealisticSlippageBps } from "../backtest/walk-forward";
 import { PAPER_DEFAULT_HALF_SPREAD_BPS, PAPER_MIN_ENTRY_USD, PAPER_TAKER_FEE_BPS } from "./paper-order-policy";
+import { getActiveExchangeVenue } from "./exchange-venues";
 
 export interface PaperPortfolioProjection {
   cashUsd: number;
@@ -198,18 +199,23 @@ export function executePaperOrder(
   input: PlacePaperOrderInput
 ): { orderId: number; status: string; executedPriceUsd: number; feeUsd: number; slippageBps: number; message: string } {
   const now = new Date().toISOString();
-  const feeBps = PAPER_TAKER_FEE_BPS;
-  const quotedHalfSpread = input.halfSpreadBps ?? PAPER_DEFAULT_HALF_SPREAD_BPS;
+  const venue = getActiveExchangeVenue(db);
+  const feeBps = venue.takerFeeBps || PAPER_TAKER_FEE_BPS;
+  const minEntryUsd = venue.minOrderUsd || PAPER_MIN_ENTRY_USD;
+  const quotedHalfSpread = input.halfSpreadBps ?? venue.defaultHalfSpreadBps ?? PAPER_DEFAULT_HALF_SPREAD_BPS;
   const halfSpreadBps = Number.isFinite(quotedHalfSpread) && quotedHalfSpread >= 0 ? quotedHalfSpread : PAPER_DEFAULT_HALF_SPREAD_BPS;
 
   const isOpening = input.side === "BUY" || input.side === "SHORT";
+  if (input.side === "SHORT" && !venue.allowShort) {
+    throw new Error(`[Place ${venue.shortLabel}] SHORT interdit sur un compte Spot réel UE (achat/vente uniquement).`);
+  }
   if(input.precomputedStopSlippageBps!==undefined&&(isOpening||!input.closeAll||input.orderType!=="MARKET"||!Number.isFinite(input.precomputedStopSlippageBps)||input.precomputedStopSlippageBps<0||input.precomputedStopSlippageBps>1000)) throw new Error("Friction de stop interne invalide");
   const notionalUsd = input.notionalUsd ?? 0;
   if (!input.closeAll && (!Number.isFinite(notionalUsd) || notionalUsd <= 0)) {
     throw new Error("Saisis un montant d’ordre simulé positif.");
   }
-  if (isOpening && notionalUsd < PAPER_MIN_ENTRY_USD) {
-    throw new Error(`Montant minimum d’ouverture simulée : ${PAPER_MIN_ENTRY_USD} $.`);
+  if (isOpening && notionalUsd < minEntryUsd) {
+    throw new Error(`Montant minimum d’ouverture simulée (${venue.shortLabel}) : ${minEntryUsd} $.`);
   }
   if (!Number.isFinite(input.currentPriceUsd) || input.currentPriceUsd <= 0) {
     throw new Error("Prix de marché indisponible : synchronise d'abord cette crypto.");

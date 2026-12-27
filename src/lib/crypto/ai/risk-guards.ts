@@ -14,6 +14,7 @@ import { entrySignalReason, entryRiskEnvelope } from "../quant/entry-risk-envelo
 import { realizedEntryReason } from "../quant/realized-entry-policy";
 import { isExternalBrain } from "./operational-brain";
 import { operationalPrediction, operationalSizing } from "./operational-ml";
+import { getActiveExchangeVenue } from "../execution/exchange-venues";
 export { applyMechanicalProfitLocks } from "./profit-locks";
 /** Exits bypass entry guards. Openings share the same checks across all brains. */
 export function executeValidatedDecisions(params: {
@@ -35,6 +36,7 @@ export function executeValidatedDecisions(params: {
   const actionsExecuted: string[] = [];
   let ordersExecuted = 0;
   if(isExternalBrain(brainUsed)) return {ordersExecuted,actionsExecuted:["Avis externe non exécutable : ordre bloqué par gouvernance."]};
+  const venue = getActiveExchangeVenue(db);
   let closed = readClosedLifecycles(db);
   const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
   const shortArm = mlModel.bandit?.arms.find((a) => a.arm === "BREAKDOWN_SHORT");
@@ -79,6 +81,7 @@ export function executeValidatedDecisions(params: {
     if (liveProj.positions.some((p) => p.symbol.toUpperCase() === sym)) continue;
     if (liveProj.positions.length >= 5) { reject("portefeuille complet", `${dec.action} ${sym} refusé : portefeuille complet.`); continue; }
     const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
+    if (side === "SHORT" && !venue.allowShort) { reject("spot uniquement", `[Place ${venue.shortLabel}] SHORT ${sym} bloqué (compte Spot réel UE sans levier).`); continue; }
     if (!Number.isFinite(dec.allocation_pct) || dec.allocation_pct <= 0) { reject("allocation invalide", `[Taille] ${dec.action} ${sym} refusé : allocation nulle ou invalide.`); continue; }
     // F1 — Black-Swan News / Flash-Crash Shield (never chases into a sudden structural shock)
     if (blackSwanShock && blackSwanShock.severity !== "NONE") {
@@ -131,6 +134,7 @@ export function executeValidatedDecisions(params: {
       signal: sig, side, orderBook: ob, fundingPct: feat.fundingPct,
       mlActive: mlModel.promotionStatus === "ACTIVE" && !isCapitulation,
       expectedRawReturnPct: expRet.expectedRawReturnPct,
+      takerFeeBps: venue.takerFeeBps, allowShort: venue.allowShort,
     });
     if (!costGuard.allowed) { logBlock(side, feat, costGuard.reason!); continue; }
     // Codex Priority #3: Portfolio Covariance/Vol Budget & Continuous Drawdown Throttle g(D)*m_t
@@ -169,7 +173,7 @@ export function executeValidatedDecisions(params: {
       stopDistanceFrac: stopDist, roundTripCostPct: costGuard.estimatedRoundTripCostPct,
     });
     const recentOpening = Boolean(db.prepare("SELECT id FROM paper_orders WHERE side IN ('BUY','SHORT') AND status='FILLED' AND created_at>? LIMIT 1").get(new Date(Date.now()-3600_000).toISOString()));
-    const guarded = entryRiskEnvelope({portfolio:liveProj,signal:sig,side,orderBook:ob,roundTripCostPct:costGuard.estimatedRoundTripCostPct,requestedPct:dec.allocation_pct,admissibleUsd:sizing.notionalUsd,shadow:mlModel.promotionStatus==="SHADOW",recentOpening});
+    const guarded = entryRiskEnvelope({portfolio:liveProj,signal:sig,side,orderBook:ob,roundTripCostPct:costGuard.estimatedRoundTripCostPct,requestedPct:dec.allocation_pct,admissibleUsd:sizing.notionalUsd,shadow:mlModel.promotionStatus==="SHADOW",recentOpening,minOrderUsd:venue.minOrderUsd});
     if (!guarded.notionalUsd) { reject("taille ou budget de risque", `[Taille] ${dec.action} ${sym} refusé : ${guarded.reason} (${sizing.reason})`); continue; }
     {
       try {

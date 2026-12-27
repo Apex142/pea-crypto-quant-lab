@@ -6,11 +6,8 @@ import { AutonomousDecisionOutput, BrainExecutionContext, ITradingBrainStrategy 
 export interface QuantDecisionParams {
   portfolio: PaperPortfolioProjection;
   regime: "ATTACK_HIGH_DISPERSION" | "ATTACK_MODERATE" | "DEFENSIVE_CASH";
-  dispersionPct: number;
-  btcChange24hPct: number;
-  signals: IntradayBreakoutSignal[];
-  mlModel?: OnlineMlModelSummary;
-  balancedCandidates?: boolean;
+  dispersionPct: number; btcChange24hPct: number; signals: IntradayBreakoutSignal[];
+  mlModel?: OnlineMlModelSummary; balancedCandidates?: boolean; allowShort?: boolean;
 }
 
 const isShortArmBleeding = (m?: OnlineMlModelSummary) => { const a = m?.bandit?.arms.find((x) => x.arm === "BREAKDOWN_SHORT"); return Boolean(m?.promotionStatus === "ACTIVE" && a && a.pulls >= 6 && a.discountedWinRatePct < 35 && a.avgNetReturnPct <= -0.5); };
@@ -131,8 +128,8 @@ export function buildDeterministicQuantDecision(params: QuantDecisionParams): Au
     }
 
     const remainingSlots = params.balancedCandidates ? slots : slots - decisions.filter((d) => d.action === "BUY").length;
-    // Anti-repeat-mistake gate: NEVER open new SHORTs into a >= +2.2% BTC rally, and tighten heavily if BREAKDOWN_SHORT is bleeding
-    if (remainingSlots > 0 && btcChange24hPct < 1.0) {
+    // Anti-repeat-mistake gate: NEVER open new SHORTs on Spot-only EU venues or into a >= +1% BTC rally
+    if (params.allowShort !== false && remainingSlots > 0 && btcChange24hPct < 1.0) {
       const shorts = signals
         .filter((s) => {
           if (heldSyms.has(s.symbol) || s.action !== "SHORT_BREAKDOWN" || s.aboveEma50_4h || s.aboveVwap15m || s.rsi15m < 24 || s.rsi15m > 55 || s.squeezeState === "SHORT_SQUEEZE_FUEL") return false;

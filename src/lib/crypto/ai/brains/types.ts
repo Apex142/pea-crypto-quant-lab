@@ -153,6 +153,7 @@ export interface BrainExecutionContext {
   signals: IntradayBreakoutSignal[];
   mlModel?: OnlineMlModelSummary;
   codexModel?: string;
+  allowShort?: boolean;
   emit: (step: string, detail: string, pct: number) => void;
 }
 

@@ -5,7 +5,9 @@ import { recentDirectionalEvidence } from "../src/lib/crypto/quant/realized-entr
 import { appendAdvisoryReview } from "../src/lib/crypto/ai/operational-brain";
 import { compute30DayOperationalTracker } from "../src/lib/crypto/execution/tracker-30d";
 import { openCryptoDatabase } from "../src/lib/crypto/db/client";
-import { getPaperPortfolioProjection } from "../src/lib/crypto/execution/paper-engine";
+import { getPaperPortfolioProjection, executePaperOrder } from "../src/lib/crypto/execution/paper-engine";
+import { getActiveExchangeVenue, setActiveExchangeVenue } from "../src/lib/crypto/execution/exchange-venues";
+import { assessPreTradeExecutionCost } from "../src/lib/crypto/quant/execution-cost-guard";
 import type { TradingBrainChain } from "../src/lib/crypto/ai/brains/brain-chain";
 import type { AutonomousDecisionOutput, BrainExecutionContext } from "../src/lib/crypto/ai/brains/types";
 
@@ -82,6 +84,52 @@ describe("V3.2 improvements: universe, early breakout, recovery segmentation, Ge
       expect(tracker.verdict).toBe("AJUSTEMENT_REQUIS");
       expect(tracker.verdictReason).toContain("−15 %");
       expect(tracker.verdictReason).not.toContain("30 %");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("enforces real EU MiCA venue rules (OKX 20bps Spot-only & Kraken $10 min)", () => {
+    const db = openCryptoDatabase(":memory:");
+    try {
+      const okx = setActiveExchangeVenue(db, "OKX_EUROPE_SPOT");
+      expect(getActiveExchangeVenue(db).id).toBe("OKX_EUROPE_SPOT");
+      expect(okx.takerFeeBps).toBe(20);
+      expect(okx.allowShort).toBe(false);
+      expect(() =>
+        executePaperOrder(db, {
+          clientRequestId: "TEST_SHORT_OKX", assetKey: "crypto:BTC", symbol: "BTC",
+          side: "SHORT", orderType: "MARKET", notionalUsd: 10, currentPriceUsd: 50_000,
+        })
+      ).toThrow(/SHORT interdit/);
+
+      const buyRes = executePaperOrder(db, {
+        clientRequestId: "TEST_BUY_OKX", assetKey: "crypto:BTC", symbol: "BTC",
+        side: "BUY", orderType: "MARKET", notionalUsd: 20, currentPriceUsd: 50_000, stopLossUsd: 48_000, riskProfile: "CONVEXITY",
+      });
+      // 20 bps taker on $20 = ~$0.04 fee
+      expect(buyRes.feeUsd).toBeGreaterThanOrEqual(0.035);
+
+      const kraken = setActiveExchangeVenue(db, "KRAKEN_PRO_SPOT");
+      expect(kraken.minOrderUsd).toBe(10);
+      expect(() =>
+        executePaperOrder(db, {
+          clientRequestId: "TEST_MIN_KRAKEN", assetKey: "crypto:ETH", symbol: "ETH",
+          side: "BUY", orderType: "MARKET", notionalUsd: 6, currentPriceUsd: 2_000,
+        })
+      ).toThrow(/10 \$/);
+
+      const costKraken = assessPreTradeExecutionCost({
+        signal: {
+          assetKey: "crypto:BTC", symbol: "BTC", binanceSymbol: "BTCUSDT", priceUsd: 50_000, change24hPct: 2,
+          quoteVolume24hUsd: 500e6, rvol1h: 1.5, rsi15m: 60, aboveVwap15m: true, atr4hPct: 2, aboveEma50_4h: true,
+          breakout4h: true, breakdown4h: false, chandelierStop4h: 48_000, chandelierShortStop4h: 52_000,
+          explosiveScore: 80, shortScore: 10, action: "BUY_BREAKOUT", reason: "ok",
+        },
+        side: "LONG", mlActive: false, expectedRawReturnPct: 0, takerFeeBps: 40, allowShort: false,
+      });
+      expect(costKraken.estimatedRoundTripCostPct).toBeGreaterThanOrEqual(0.9);
+      expect(costKraken.fundingCarryPct).toBe(0);
     } finally {
       db.close();
     }

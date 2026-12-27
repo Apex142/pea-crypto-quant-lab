@@ -2,6 +2,7 @@ import { withCommittedCryptoRoute } from "@/lib/crypto/db/state-session";
 import { NextResponse } from "next/server";
 import type Database from "better-sqlite3";
 import { getPaperPortfolioProjection } from "@/lib/crypto/execution/paper-engine";
+import { EXCHANGE_VENUES, getActiveExchangeVenue } from "@/lib/crypto/execution/exchange-venues";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,8 @@ function GETHandler(db: Database.Database) {
 
     return NextResponse.json({
       mode: "SIMULATION_ONLY",
+      exchangeVenue: getActiveExchangeVenue(db),
+      availableVenues: Object.values(EXCHANGE_VENUES),
       config,
       watchlist,
       macro: macroRows,

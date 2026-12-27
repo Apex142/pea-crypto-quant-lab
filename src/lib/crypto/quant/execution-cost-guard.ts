@@ -12,7 +12,6 @@ export interface PreTradeCostAssessment {
   reason?: string;
 }
 
-const FEE_ROUND_TRIP_PCT = 2 * PAPER_TAKER_FEE_BPS / 100;
 const MAX_ALLOWED_SPREAD_PCT = 0.35; // 35 bps max bid-ask spread before rejecting illiquid fills
 
 /**
@@ -28,15 +27,18 @@ export function assessPreTradeExecutionCost(params: {
   fundingPct?: number; // e.g. 0.01 = +0.01% per 8h
   mlActive: boolean;
   expectedRawReturnPct: number;
+  takerFeeBps?: number;
+  allowShort?: boolean;
 }): PreTradeCostAssessment {
-  const { signal, side, orderBook, fundingPct = 0, mlActive, expectedRawReturnPct } = params;
+  const { signal, side, orderBook, fundingPct = 0, mlActive, expectedRawReturnPct, takerFeeBps = PAPER_TAKER_FEE_BPS, allowShort = true } = params;
+  const feeRoundTripPct = (2 * takerFeeBps) / 100;
 
   const spreadPct = orderBook && Number.isFinite(orderBook.spreadBps) && orderBook.spreadBps >= 0
     ? Math.max(0.01, orderBook.spreadBps / 100) : 2 * PAPER_DEFAULT_HALF_SPREAD_BPS / 100;
   if (spreadPct > MAX_ALLOWED_SPREAD_PCT) {
     return {
       allowed: false,
-      estimatedRoundTripCostPct: Number((FEE_ROUND_TRIP_PCT + spreadPct).toFixed(3)),
+      estimatedRoundTripCostPct: Number((feeRoundTripPct + spreadPct).toFixed(3)),
       spreadPct: Number(spreadPct.toFixed(3)),
       impactPct: 0,
       fundingCarryPct: 0,
@@ -50,12 +52,12 @@ export function assessPreTradeExecutionCost(params: {
   const volFactor = Math.min(0.20, Math.max(0.02, signal.atr4hPct * 0.015));
   const impactPct = Number((liqFactor + volFactor).toFixed(3));
 
-  // Directional funding carry over ~12h average hold (1.5 funding intervals): LONG pays positive funding, SHORT pays negative funding
-  const signedFunding = side === "LONG" ? Math.max(0, fundingPct) * 1.5 : Math.max(0, -fundingPct) * 1.5;
+  // Spot-only venues have zero funding carry; margin/perp shorts include directional funding carry.
+  const signedFunding = !allowShort ? 0 : side === "LONG" ? Math.max(0, fundingPct) * 1.5 : Math.max(0, -fundingPct) * 1.5;
   const fundingCarryPct = Number(Math.min(0.30, signedFunding).toFixed(3));
 
   const estimatedRoundTripCostPct = Number(
-    (FEE_ROUND_TRIP_PCT + spreadPct + impactPct + fundingCarryPct).toFixed(3)
+    (feeRoundTripPct + spreadPct + impactPct + fundingCarryPct).toFixed(3)
   );
   // Stressed cost multiplier (1.5x C_RT): requires genuine gross edge above stressed execution friction
   const minRequiredGrossPct = Number((estimatedRoundTripCostPct * 1.5).toFixed(3));
