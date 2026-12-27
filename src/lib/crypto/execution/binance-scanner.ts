@@ -40,7 +40,7 @@ export interface IntradayBreakoutSignal {
   return15mPct?: number;
   tsmomForecast4h?: number;
   choppiness14?: number; efficiencyRatio14?: number; isChopShieldActive?: boolean;
-  earlyBreakout15m?: boolean; isOverextended15m?: boolean;
+  earlyBreakout15m?: boolean; isOverextended15m?: boolean; vwapStretchAtr?: number;
   idiosyncraticAlpha?: number; oiChange4hPct?: number | null;
   squeezeState?: "SHORT_SQUEEZE_FUEL" | "LONG_CROWD_TRAP" | "CAPITULATION_FLUSH" | "NEUTRAL";
   action: "BUY_BREAKOUT" | "SHORT_BREAKDOWN" | "HOLD_STRONG" | "WATCH" | "AVOID";
@@ -117,7 +117,7 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
     };
   }
   const closes4 = k4.map((c) => Number(c[4])), highs4 = k4.map((c) => Number(c[2])), lows4 = k4.map((c) => Number(c[3]));
-  let rsi15m = 50, aboveVwap15m = q.change24hPct >= 0, return15mPct = 0;
+  let rsi15m = 50, aboveVwap15m = q.change24hPct >= 0, return15mPct = 0, vwap6h = q.priceUsd;
   if (k15.length >= 20) {
     const c15 = k15.map((c) => Number(c[4]));
     const last15 = c15[c15.length - 1] ?? q.priceUsd; const prev15 = c15[c15.length - 2] ?? last15;
@@ -135,12 +135,14 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
       const v = Number(bar[5]);
       pv += ((Number(bar[2]) + Number(bar[3]) + Number(bar[4])) / 3) * v; vv += v;
     }
-    aboveVwap15m = q.priceUsd >= (vv > 0 ? pv / vv : q.priceUsd);
+    vwap6h = vv > 0 ? pv / vv : q.priceUsd;
+    aboveVwap15m = q.priceUsd >= vwap6h;
   }
 
   const chopMetrics = computeChopAndEfficiency(k4.map((c) => ({ high: Number(c[2]), low: Number(c[3]), close: Number(c[4]) })));
   const tsmomForecast4h = computeMultiSpeedTsmomForecast({ closes: closes4, horizons: [10, 30, 60] }).forecast;
   const early15m = computeEarlyBreakout15m(k15, q.priceUsd);
+  const vwapStretchAtr = early15m.atr15mPct > 0 ? Number(((q.priceUsd - vwap6h) / (q.priceUsd * (early15m.atr15mPct / 100))).toFixed(2)) : 0;
   let ema50 = closes4[0] ?? q.priceUsd;
   for (let i = 1; i < closes4.length; i++) ema50 = closes4[i] * (2 / 51) + ema50 * (49 / 51);
   let atr = 0; const atrStart = Math.max(1, closes4.length - 14);
@@ -192,6 +194,6 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
     chandelierShortStop4h: Number(chandelierShortStop4h.toPrecision(6)), explosiveScore: score,
     shortScore, takerBuyPressure, return15mPct, tsmomForecast4h,
     choppiness14: chopMetrics.choppiness14, efficiencyRatio14: chopMetrics.efficiencyRatio14,
-    isChopShieldActive: chopMetrics.isChopShieldActive, earlyBreakout15m: early15m.earlyBreakout15m, isOverextended15m: early15m.isOverextended15m, hasCompleteHistory: k4.length >= 65, action, reason,
+    isChopShieldActive: chopMetrics.isChopShieldActive, earlyBreakout15m: early15m.earlyBreakout15m, isOverextended15m: early15m.isOverextended15m, vwapStretchAtr, hasCompleteHistory: k4.length >= 65, action, reason,
   };
 }

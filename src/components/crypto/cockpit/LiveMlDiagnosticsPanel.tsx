@@ -53,7 +53,7 @@ export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { ml
       <LiveQuantMetricsBar quantMetrics={quantMetrics} metaParams={mlSummary?.metaParams} />
       {mlSummary?.replayProgress && (
         <p className="mb-3 text-[11px] text-slate-400">
-          Rejeu sur 60 min après la décision, avec stop initial et coûts estimés.
+          Rejeu sur 4 h (240 min) après la décision, avec stop initial et coûts estimés (labels 4 h isolés).
           {" "}{mlSummary.replayProgress.pending} en attente · {mlSummary.replayProgress.expired} expirées.
         </p>
       )}
@@ -64,6 +64,8 @@ export default function LiveMlDiagnosticsPanel({ mlSummary, quantMetrics }: { ml
           {mlSummary.oosMetrics?.eceOos != null && (
             <span className="ml-2 text-slate-400">
               • ECE : {(mlSummary.oosMetrics.eceOos * 100).toFixed(1)} % • Embargo purgés : {mlSummary.oosMetrics.purgedCount ?? 0}
+              {" "}• Trades éco OOS : {mlSummary.oosMetrics.economicTradeSamples ?? 0}
+              {mlSummary.oosMetrics.opportunityNetReturnLcb90Pct != null ? ` (LCB90 ${mlSummary.oosMetrics.opportunityNetReturnLcb90Pct >= 0 ? "+" : ""}${mlSummary.oosMetrics.opportunityNetReturnLcb90Pct.toFixed(2)} %)` : ""}
             </span>
           )}
         </p>

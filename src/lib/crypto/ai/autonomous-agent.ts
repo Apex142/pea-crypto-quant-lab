@@ -70,24 +70,25 @@ export async function runAutonomousAiTradingCycle(
     return Number.isFinite(pulse) ? [[q.assetKey, pulse!] as const] : previous ? [[q.assetKey, (q.priceUsd / previous - 1) * 100] as const] : [];
   }));
   const sectorPerf24h = computeSectorPerf24h(quotes);
-  emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 30...`, 30);
+  const activeVenue = getActiveExchangeVenue(db);
+  const okxRes = activeVenue.id === "OKX_EUROPE_SPOT" ? await fetchOkxSpotUsdcCatalog() : null;
+  const okxCatalog: Map<string, OkxSpotInstrument> | undefined = activeVenue.id === "OKX_EUROPE_SPOT" ? (okxRes?.byBase ?? new Map()) : undefined;
+  const eligibleSymbols = okxCatalog && okxCatalog.size > 0 ? new Set(okxCatalog.keys()) : undefined;
+  emit("intraday_scan", `${quotes.length} cryptos scannées — Actus/Macro (cap 5.5s) + Scan Multi-Timeframe Top 30${eligibleSymbols ? ` (${eligibleSymbols.size} paires OKX USDC)` : ""}...`, 30);
   const newsWithCap = maybeRefreshNewsAndMacro(
     db, quotes.slice(0, 8).map(q => ({ assetKey: q.assetKey, binanceSymbol: q.binanceSymbol }))
   ).catch(() => false);
   const [didSyncNews, mechScan, newlyEval] = await Promise.all([
     newsWithCap,
-    runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 5, preloadedQuotes: quotes, impulses }),
+    runLiveAutoPilotCycle(db, { executeTrades: false, maxOpenPositions: 5, preloadedQuotes: quotes, impulses, eligibleSymbols }),
     replayMaturedMlExperiences(db),
   ]);
   if (!didSyncNews) emit("news_macro_cached", "Actus & Macro en cache (< 8 min ou cap latence 5.5s).", 42);
-  const activeVenue = getActiveExchangeVenue(db);
   const top10 = selectDirectionalContext(mechScan.signals, 10);
-  const [orderBooks, squeezeBySym, okxRes] = await Promise.all([
+  const [orderBooks, squeezeBySym] = await Promise.all([
     hydrateTopCandidatesContext(db, top10, emit),
     fetchSqueezeMetricsBatch(top10),
-    activeVenue.id === "OKX_EUROPE_SPOT" ? fetchOkxSpotUsdcCatalog() : Promise.resolve(null),
   ]);
-  const okxCatalog: Map<string, OkxSpotInstrument> | undefined = activeVenue.id === "OKX_EUROPE_SPOT" ? (okxRes?.byBase ?? new Map()) : undefined;
   const sigBySym = new Map(mechScan.signals.map((s) => [s.symbol.toUpperCase(), s]));
   const mechLock = applyMechanicalProfitLocks({ db, now, regime: mechScan.regime, sigBySym });
   const actionsExecuted = [...immediate.actionsExecuted, ...mechLock.actionsExecuted];

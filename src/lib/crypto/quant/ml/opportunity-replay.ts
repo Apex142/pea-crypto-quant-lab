@@ -159,7 +159,8 @@ export function loadReplayedExperiences(db: Database.Database, nowMs: number) {
   const cutoff = new Date(nowMs).toISOString();
   const columns = "id, symbol, decision_action, features_json, outcome_label, mistake_type, realized_return_pct, lesson_note, created_at, evaluated_at";
   const replayFilter = `evaluated_at BETWEEN ? AND ? AND realized_return_pct IS NOT NULL
-    AND CASE WHEN json_valid(features_json) THEN json_type(features_json, '$._replayResult') = 'object' ELSE 0 END`;
+    AND CASE WHEN json_valid(features_json) THEN json_type(features_json, '$._replayResult') = 'object'
+      AND json_extract(features_json, '$._labelHorizonMinutes') = ${HORIZON_MINUTES} ELSE 0 END`;
   const evalRows = db.prepare(`WITH hourly AS (
     SELECT ${columns}, ROW_NUMBER() OVER (PARTITION BY substr(created_at,1,13) ORDER BY created_at DESC, id DESC) AS sample_rank
     FROM paper_ml_experiences WHERE ${replayFilter}

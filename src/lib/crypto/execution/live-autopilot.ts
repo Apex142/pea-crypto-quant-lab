@@ -39,7 +39,7 @@ export interface AutoPilotCycleResult {
  */
 export async function runLiveAutoPilotCycle(
   db: Database.Database,
-  options: { executeTrades?: boolean; maxOpenPositions?: number; preloadedQuotes?: LiveTickerQuote[]; impulses?: ReadonlyMap<string, number> } = {}
+  options: { executeTrades?: boolean; maxOpenPositions?: number; preloadedQuotes?: LiveTickerQuote[]; impulses?: ReadonlyMap<string, number>; eligibleSymbols?: ReadonlySet<string> } = {}
 ): Promise<AutoPilotCycleResult> {
   const executeTrades = options.executeTrades ?? true;
   const maxOpenPositions = options.maxOpenPositions ?? 3;
@@ -57,7 +57,7 @@ export async function runLiveAutoPilotCycle(
 
   const projBefore = getPaperPortfolioProjection(db);
   const heldKeys = new Set(projBefore.positions.map((p) => p.assetKey));
-  const candidates = selectDeepScanQuotes(quotes, heldKeys, options.impulses ?? new Map(), Date.parse(now));
+  const candidates = selectDeepScanQuotes(quotes, heldKeys, options.impulses ?? new Map(), Date.parse(now), options.eligibleSymbols);
 
   const rawSignals: IntradayBreakoutSignal[] = [];
   for (let i = 0; i < candidates.length; i += 8) {

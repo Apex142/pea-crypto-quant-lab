@@ -9,8 +9,9 @@ export function entrySignalReason(signal:IntradayBreakoutSignal,side:Side,btc24h
   if(side==="SHORT") {
     if(btc24h>=1 || signal.action!=="SHORT_BREAKDOWN"||signal.aboveEma50_4h||signal.aboveVwap15m||signal.shortScore<62||signal.rvol1h<1.15||signal.rsi15m<24||signal.rsi15m>55||signal.squeezeState==="SHORT_SQUEEZE_FUEL"||(signal.return15mPct??0)>0.3) return "SHORT non confirmé ou risque de squeeze";
   } else {
-    const overextended = Boolean(signal.isOverextended15m) || (signal.change24hPct > 28 && !signal.earlyBreakout15m) || signal.change24hPct > 45;
-    if(!signal.aboveEma50_4h||!signal.aboveVwap15m||signal.explosiveScore<62||signal.rsi15m>84||signal.squeezeState==="LONG_CROWD_TRAP"||overextended||(signal.return15mPct??0)<-0.8) return "LONG non confirmé ou extension excessive";
+    const stretchedVwap = Number.isFinite(signal.vwapStretchAtr) && (signal.vwapStretchAtr ?? 0) > 2.2;
+    const overextended = Boolean(signal.isOverextended15m) || stretchedVwap || (signal.change24hPct > 28 && !signal.earlyBreakout15m) || signal.change24hPct > 45;
+    if(!signal.aboveEma50_4h||!signal.aboveVwap15m||signal.explosiveScore<62||signal.rsi15m>74||signal.squeezeState==="LONG_CROWD_TRAP"||overextended||(signal.return15mPct??0)<-0.8) return "LONG non confirmé ou extension excessive";
   }
   return null;
 }

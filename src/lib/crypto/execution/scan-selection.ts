@@ -4,14 +4,14 @@ const ANCHORS = new Set(["BTC", "ETH", "SOL", "BNB"]);
 const DEEP_SCAN_LIMIT = 30;
 
 export function selectDeepScanQuotes(quotes: LiveTickerQuote[], heldKeys: Set<string>,
-  impulses: ReadonlyMap<string, number>, nowMs: number): LiveTickerQuote[] {
+  impulses: ReadonlyMap<string, number>, nowMs: number, eligibleSymbols?: ReadonlySet<string>): LiveTickerQuote[] {
   const selected = new Map<string, LiveTickerQuote>();
   const add = (quote: LiveTickerQuote) => {
     if (selected.size < DEEP_SCAN_LIMIT) selected.set(quote.assetKey, quote);
   };
   quotes.filter((q) => heldKeys.has(q.assetKey)).forEach(add);
   quotes.filter((q) => ANCHORS.has(q.symbol.toUpperCase())).forEach(add);
-  const liquid = quotes.filter((q) => q.quoteVolume24hUsd >= 1_000_000);
+  const liquid = quotes.filter((q) => q.quoteVolume24hUsd >= 1_000_000 && (!eligibleSymbols || eligibleSymbols.has(q.symbol.toUpperCase())));
   const breadth = liquid.filter((q) => !selected.has(q.assetKey)).sort((a, b) => a.assetKey.localeCompare(b.assetKey));
   const offset = (Math.floor(nowMs / 900_000) * 4) % Math.max(1, breadth.length);
   [...breadth.slice(offset), ...breadth.slice(0, offset)].slice(0, 4).forEach(add);

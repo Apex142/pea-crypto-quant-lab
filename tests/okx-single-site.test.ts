@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { checkOkxAntiDust, roundDownToStep, type OkxSpotInstrument } from "../src/lib/crypto/execution/okx-instruments";
 import { computeBookWalkVwap, evaluateOkxCostAdmission, type OkxOrderbookSnapshot } from "../src/lib/crypto/execution/okx-orderbook-cost";
 import { OkxPaperTwinAdapter } from "../src/lib/crypto/execution/execution-adapter";
+import { entrySignalReason } from "../src/lib/crypto/quant/entry-risk-envelope";
+import { selectDeepScanQuotes } from "../src/lib/crypto/execution/scan-selection";
+import { loadReplayedExperiences } from "../src/lib/crypto/quant/ml/opportunity-replay";
+import { openCryptoDatabase } from "../src/lib/crypto/db/client";
+import type { IntradayBreakoutSignal } from "../src/lib/crypto/execution/binance-scanner";
 
 const solInst: OkxSpotInstrument = {
   instId: "SOL-USDC", baseCcy: "SOL", quoteCcy: "USDC",
@@ -78,5 +83,50 @@ describe("OKX Europe Single-Site Per-Crypto Verification (MiCA Spot USDC)", () =
     });
     expect(valid.allowed).toBe(true);
     expect(valid.antiDust?.roundedStopUsd).toBe(94.55);
+  });
+
+  it("blocks climax top-buying (RSI15m > 74 or vwapStretchAtr > 2.2) while allowing clean breakouts", () => {
+    const baseSig: IntradayBreakoutSignal = {
+      assetKey: "crypto:SOL", symbol: "SOL", binanceSymbol: "SOLUSDT", priceUsd: 100, change24hPct: 12,
+      quoteVolume24hUsd: 20e6, rvol1h: 2.0, rsi15m: 62, aboveVwap15m: true, atr4hPct: 3.5, aboveEma50_4h: true,
+      breakout4h: true, breakdown4h: false, chandelierStop4h: 95, chandelierShortStop4h: 105,
+      explosiveScore: 76, shortScore: 10, action: "BUY_BREAKOUT", reason: "ok", return15mPct: 0.6,
+      vwapStretchAtr: 0.8, hasCompleteHistory: true,
+    };
+    expect(entrySignalReason(baseSig, "LONG", 0.5)).toBeNull();
+    expect(entrySignalReason({ ...baseSig, rsi15m: 82.9 }, "LONG", 0.5)).not.toBeNull();
+    expect(entrySignalReason({ ...baseSig, rsi15m: 74.3 }, "LONG", 0.5)).not.toBeNull();
+    expect(entrySignalReason({ ...baseSig, vwapStretchAtr: 2.6 }, "LONG", 0.5)).not.toBeNull();
+  });
+
+  it("pre-filters deep-scan quotes to eligible OKX USDC symbols while keeping held coins", () => {
+    const quotes = [
+      { assetKey: "1", symbol: "DYM", binanceSymbol: "DYMUSDT", priceUsd: 1, change24hPct: 20, high24h: 1.1, low24h: 0.9, quoteVolume24hUsd: 10e6, range24hPct: 20 },
+      { assetKey: "2", symbol: "SAHARA", binanceSymbol: "SAHARAUSDT", priceUsd: 1, change24hPct: 15, high24h: 1.1, low24h: 0.9, quoteVolume24hUsd: 10e6, range24hPct: 20 },
+      { assetKey: "3", symbol: "SOL", binanceSymbol: "SOLUSDT", priceUsd: 60, change24hPct: 5, high24h: 62, low24h: 58, quoteVolume24hUsd: 50e6, range24hPct: 6 },
+    ];
+    const okxOnly = new Set(["SAHARA", "SOL"]);
+    const selected = selectDeepScanQuotes(quotes, new Set(), new Map(), Date.now(), okxOnly);
+    expect(selected.map((q) => q.symbol)).toContain("SAHARA");
+    expect(selected.map((q) => q.symbol)).toContain("SOL");
+    expect(selected.map((q) => q.symbol)).not.toContain("DYM");
+  });
+
+  it("isolates 240-min (4h) ML labels from legacy 60-min labels", () => {
+    const db = openCryptoDatabase(":memory:");
+    try {
+      const nowMs = Date.parse("2026-12-27T12:00:00Z");
+      const created = "2026-12-27T07:00:00Z";
+      const evaluated = "2026-12-27T11:00:00Z";
+      const ins = db.prepare(`INSERT INTO paper_ml_experiences
+        (asset_key,symbol,decision_action,brain_used,entry_price_usd,features_json,predicted_prob,created_at,evaluated_at,realized_return_pct,mistake_type)
+        SELECT asset_key,symbol,'SKIP','TEST',100,?,0.5,?,?,2.5,'NONE' FROM crypto_assets WHERE symbol=?`);
+      ins.run(JSON.stringify({ _labelHorizonMinutes: 60, _replayResult: { long: 1, short: -1 } }), created, evaluated, "BTC");
+      ins.run(JSON.stringify({ _labelHorizonMinutes: 240, _replayResult: { long: 3, short: -2 } }), created, evaluated, "ETH");
+      const loaded = loadReplayedExperiences(db, nowMs);
+      expect(loaded.evalRows.map((r) => r.symbol)).toEqual(["ETH"]);
+    } finally {
+      db.close();
+    }
   });
 });
