@@ -9,6 +9,8 @@ import { assessBlackSwanShock } from "../news/shock-detector";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
 import { getActiveExchangeVenue } from "../execution/exchange-venues";
+import { recordCycleMarketTelemetry } from "../db/telemetry-recorder";
+import { runStorageGovernor } from "../db/storage-governor";
 import { fetchOkxSpotUsdcCatalog, type OkxSpotInstrument } from "../execution/okx-instruments";
 import { fetchOkxSpotOrderbook, type OkxOrderbookSnapshot } from "../execution/okx-orderbook-cost";
 import {
@@ -171,13 +173,10 @@ export async function runAutonomousAiTradingCycle(
   recordLiveEquitySnapshot(db, finalProj, aiOut.regime_assessment);
   const profitUsd = Number((finalProj.totalEquityUsd - finalProj.initialVirtualEquityUsd).toFixed(2));
   const profitPct = finalProj.initialVirtualEquityUsd > 0 ? Number(((profitUsd / finalProj.initialVirtualEquityUsd) * 100).toFixed(2)) : 0;
-  // Post-execution plain-French Nova explanation (intent + what went well + what went wrong/blocked)
-  const novaLine = buildPostExecutionNovaSummary({
-    universeScannedCount: quotes.length,
-    deepScannedCount: usableSignals.length,
-    aiOut, actionsExecuted, ordersExecuted, portfolio: finalProj, blackSwanShock, mlModel,
-    socialMoodLabel: loadCachedSocialMoodSnapshot(db)?.summary.moodLabel,
-  });
+  const socialSnap = loadCachedSocialMoodSnapshot(db);
+  recordCycleMarketTelemetry({ db, observedAt: now, signals: rankedSignals, orderBooks, okxOrderbooks, btcChange24hPct: mechScan.btcChange24hPct, fearGreed: currentFearGreed, socialMoodScore: socialSnap?.summary.moodScore ?? 0 });
+  runStorageGovernor(db);
+  const novaLine = buildPostExecutionNovaSummary({ universeScannedCount: quotes.length, deepScannedCount: usableSignals.length, aiOut, actionsExecuted, ordersExecuted, portfolio: finalProj, blackSwanShock, mlModel, socialMoodLabel: socialSnap?.summary.moodLabel });
   const cycleId = insertAiAgentCycle(db, {
     now, brainUsed, aiOut, mascotLineOverride: novaLine, dispersionPct: mechScan.dispersionPct, sha256,
     actionsExecuted, ordersExecuted, equityBefore, equityAfter: finalProj.totalEquityUsd, profitUsd, profitPct,
