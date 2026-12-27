@@ -9,6 +9,8 @@ import { assessBlackSwanShock } from "../news/shock-detector";
 import { loadCachedSocialMoodSnapshot } from "../news/social-mood";
 import { getPaperPortfolioProjection } from "../execution/paper-engine";
 import { getActiveExchangeVenue } from "../execution/exchange-venues";
+import { fetchOkxSpotUsdcCatalog, type OkxSpotInstrument } from "../execution/okx-instruments";
+import { fetchOkxSpotOrderbook, type OkxOrderbookSnapshot } from "../execution/okx-orderbook-cost";
 import {
   compute30DayOperationalTracker,
   recordLiveEquitySnapshot,
@@ -78,11 +80,14 @@ export async function runAutonomousAiTradingCycle(
     replayMaturedMlExperiences(db),
   ]);
   if (!didSyncNews) emit("news_macro_cached", "Actus & Macro en cache (< 8 min ou cap latence 5.5s).", 42);
+  const activeVenue = getActiveExchangeVenue(db);
   const top10 = selectDirectionalContext(mechScan.signals, 10);
-  const [orderBooks, squeezeBySym] = await Promise.all([
+  const [orderBooks, squeezeBySym, okxRes] = await Promise.all([
     hydrateTopCandidatesContext(db, top10, emit),
     fetchSqueezeMetricsBatch(top10),
+    activeVenue.id === "OKX_EUROPE_SPOT" ? fetchOkxSpotUsdcCatalog() : Promise.resolve(null),
   ]);
+  const okxCatalog: Map<string, OkxSpotInstrument> | undefined = activeVenue.id === "OKX_EUROPE_SPOT" ? (okxRes?.byBase ?? new Map()) : undefined;
   const sigBySym = new Map(mechScan.signals.map((s) => [s.symbol.toUpperCase(), s]));
   const mechLock = applyMechanicalProfitLocks({ db, now, regime: mechScan.regime, sigBySym });
   const actionsExecuted = [...immediate.actionsExecuted, ...mechLock.actionsExecuted];
@@ -125,7 +130,7 @@ export async function runAutonomousAiTradingCycle(
   const brainContext:BrainExecutionContext = {
     deadlineAtMs: Date.parse(now) + 36_000, prompt, portfolio: projForAi, regime: mechScan.regime, dispersionPct: mechScan.dispersionPct,
     analysisPriority: options.marketPulse?.urgent || blackSwanShock.severity === "CRITICAL_FLASH_SHIELD" || Math.abs(btcReturn15m) >= 2.5 ? "emergency" : priorityAnalysis ? "priority" : "routine",
-    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, allowShort: getActiveExchangeVenue(db).allowShort, emit,
+    btcChange24hPct: mechScan.btcChange24hPct, signals: rankedSignals, mlModel, codexModel: cfgModel?.value, allowShort: activeVenue.allowShort, emit,
   };
   const {output:aiOut,brainUsed}=governedQuantDecision(brainContext);
   aiOut.regime_assessment = mechScan.regime;
@@ -135,11 +140,19 @@ export async function runAutonomousAiTradingCycle(
     if (dir === "LONG" && d.action === "COVER") d.action = "SELL";
     if (dir === "SHORT" && d.action === "SELL") d.action = "COVER";
   }
-  emit("execute", `Validation Garde-Fous Quant, Diversification & Kelly (${brainUsed})...`, 92);
+  const okxOrderbooks = new Map<string, OkxOrderbookSnapshot | null>();
+  if (okxCatalog) {
+    const buySyms = [...new Set(aiOut.decisions.filter((d) => d.action === "BUY").map((d) => d.symbol.toUpperCase()))];
+    await Promise.all(buySyms.map(async (sym) => {
+      const inst = okxCatalog.get(sym);
+      if (inst) okxOrderbooks.set(sym, await fetchOkxSpotOrderbook(inst.instId));
+    }));
+  }
+  emit("execute", `Validation Garde-Fous Quant, OKX Europe & Kelly (${brainUsed})...`, 92);
   const blockReasons = new Map<string, string>();
   const execRes = executeValidatedDecisions({
     db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed,
-    btcChange24hPct: mechScan.btcChange24hPct, blackSwanShock, getFeatures, blockReasons,
+    btcChange24hPct: mechScan.btcChange24hPct, blackSwanShock, getFeatures, blockReasons, okxCatalog, okxOrderbooks,
   });
   ordersExecuted += execRes.ordersExecuted;
   actionsExecuted.push(...execRes.actionsExecuted);

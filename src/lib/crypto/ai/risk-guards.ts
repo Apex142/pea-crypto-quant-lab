@@ -15,6 +15,9 @@ import { realizedEntryReason } from "../quant/realized-entry-policy";
 import { isExternalBrain } from "./operational-brain";
 import { operationalPrediction, operationalSizing } from "./operational-ml";
 import { getActiveExchangeVenue } from "../execution/exchange-venues";
+import { OkxPaperTwinAdapter } from "../execution/execution-adapter";
+import type { OkxSpotInstrument } from "../execution/okx-instruments";
+import type { OkxOrderbookSnapshot } from "../execution/okx-orderbook-cost";
 export { applyMechanicalProfitLocks } from "./profit-locks";
 /** Exits bypass entry guards. Openings share the same checks across all brains. */
 export function executeValidatedDecisions(params: {
@@ -29,6 +32,8 @@ export function executeValidatedDecisions(params: {
   blackSwanShock?: NewsShockAssessment;
   getFeatures: (sig: IntradayBreakoutSignal) => MlFeatureVector;
   blockReasons?: Map<string, string>;
+  okxCatalog?: Map<string, OkxSpotInstrument>;
+  okxOrderbooks?: Map<string, OkxOrderbookSnapshot | null>;
 }): { actionsExecuted: string[]; ordersExecuted: number } {
   const { db, aiOut, brainUsed, sigBySym, orderBooks, mlModel, currentFearGreed, blackSwanShock, getFeatures } = params;
   const btcChg = params.btcChange24hPct ?? 0;
@@ -54,22 +59,15 @@ export function executeValidatedDecisions(params: {
       const pos = liveProj.positions.find((p) => p.symbol.toUpperCase() === sym);
       if (!pos) continue;
       if (!sig || !Number.isFinite(sig.priceUsd) || sig.priceUsd <= 0) { actionsExecuted.push(`Clôture ${sym} refusée : cotation fraîche indisponible.`); continue; }
-      const liveP = sig.priceUsd;
       try {
         const res = executePaperOrder(db, {
-          clientRequestId: `AI_CLOSE_${sym}_${Math.floor(Date.now() / 300_000)}`,
-          assetKey: pos.assetKey, symbol: pos.symbol,
-          side: pos.direction === "SHORT" ? "COVER" : "SELL", orderType: "MARKET",
-          closeAll: true, currentPriceUsd: liveP, advUsd:sig.quoteVolume24hUsd, dailyVol:sig.atr4hPct*0.0155,
-          regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
+          clientRequestId: `AI_CLOSE_${sym}_${Math.floor(Date.now() / 300_000)}`, assetKey: pos.assetKey, symbol: pos.symbol,
+          side: pos.direction === "SHORT" ? "COVER" : "SELL", orderType: "MARKET", closeAll: true, currentPriceUsd: sig.priceUsd,
+          advUsd: sig.quoteVolume24hUsd, dailyVol: sig.atr4hPct * 0.0155, regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
           rationale: `[IA ${brainUsed}] ${dec.quant_reason} | Actu: ${dec.news_factor}`.slice(0, 480),
         });
-        ordersExecuted++;
-        actionsExecuted.push(res.message);
-        closed=readClosedLifecycles(db);
-      } catch (err) {
-        actionsExecuted.push(`Clôture ${sym} refusée : ${err instanceof Error ? err.message : String(err)}`);
-      }
+        ordersExecuted++; actionsExecuted.push(res.message); closed = readClosedLifecycles(db);
+      } catch (err) { actionsExecuted.push(`Clôture ${sym} refusée : ${err instanceof Error ? err.message : String(err)}`); }
       continue;
     }
     const recentOrd = db.prepare("SELECT id FROM paper_orders WHERE symbol = ? AND created_at > ? LIMIT 1").get(sym, fifteenMinAgo);
@@ -83,15 +81,9 @@ export function executeValidatedDecisions(params: {
     const side: "LONG" | "SHORT" = dec.action === "SHORT" ? "SHORT" : "LONG";
     if (side === "SHORT" && !venue.allowShort) { reject("spot uniquement", `[Place ${venue.shortLabel}] SHORT ${sym} bloqué (compte Spot réel UE sans levier).`); continue; }
     if (!Number.isFinite(dec.allocation_pct) || dec.allocation_pct <= 0) { reject("allocation invalide", `[Taille] ${dec.action} ${sym} refusé : allocation nulle ou invalide.`); continue; }
-    // F1 — Black-Swan News / Flash-Crash Shield (never chases into a sudden structural shock)
     if (blackSwanShock && blackSwanShock.severity !== "NONE") {
-      const blocksThis =
-        blackSwanShock.severity === "CAUTION_PAUSE_ENTRIES" ||
-        (side === "LONG" && (blackSwanShock.marketWide || blackSwanShock.affectedSymbols.includes(sym)));
-      if (blocksThis) {
-        reject("choc de marché", `${blackSwanShock.detail} (${dec.action} ${sym} bloqué).`);
-        continue;
-      }
+      const blocksThis = blackSwanShock.severity === "CAUTION_PAUSE_ENTRIES" || (side === "LONG" && (blackSwanShock.marketWide || blackSwanShock.affectedSymbols.includes(sym)));
+      if (blocksThis) { reject("choc de marché", `${blackSwanShock.detail} (${dec.action} ${sym} bloqué).`); continue; }
     }
     const secCheck = checkSectorDiversification(liveProj.positions, sym, 2);
     if (!secCheck.allowed) { reject("concentration sectorielle", secCheck.reason!); continue; }
@@ -175,22 +167,24 @@ export function executeValidatedDecisions(params: {
     const recentOpening = Boolean(db.prepare("SELECT id FROM paper_orders WHERE side IN ('BUY','SHORT') AND status='FILLED' AND created_at>? LIMIT 1").get(new Date(Date.now()-3600_000).toISOString()));
     const guarded = entryRiskEnvelope({portfolio:liveProj,signal:sig,side,orderBook:ob,roundTripCostPct:costGuard.estimatedRoundTripCostPct,requestedPct:dec.allocation_pct,admissibleUsd:sizing.notionalUsd,shadow:mlModel.promotionStatus==="SHADOW",recentOpening,minOrderUsd:venue.minOrderUsd});
     if (!guarded.notionalUsd) { reject("taille ou budget de risque", `[Taille] ${dec.action} ${sym} refusé : ${guarded.reason} (${sizing.reason})`); continue; }
-    {
-      try {
-        const res = executePaperOrder(db, {
-          clientRequestId: `AI_${dec.action}_${sym}_${Math.floor(Date.now() / 300_000)}`,
-          assetKey: sig.assetKey, symbol: sig.symbol, side: dec.action, orderType: "MARKET",
-          notionalUsd: guarded.notionalUsd, currentPriceUsd: sig.priceUsd,
-          halfSpreadBps: costGuard.spreadPct * 50, advUsd: sig.quoteVolume24hUsd, dailyVol: sig.atr4hPct * 0.0155,
-          stopLossUsd: side === "SHORT" ? sig.chandelierShortStop4h : sig.chandelierStop4h,
-          regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
-          rationale: `[IA ${brainUsed} • ${dec.action} ${guarded.reason} • ${sizing.reason} • C_RT=${costGuard.estimatedRoundTripCostPct}%] ${dec.quant_reason}`.slice(0, 480),
-        });
-        ordersExecuted++;
-        actionsExecuted.push(res.message);
-      } catch (err) {
-        reject("refus du moteur papier", `${dec.action} ${sym} bloqué : ${err instanceof Error ? err.message : String(err)}`);
-      }
+    let finalStopUsd = side === "SHORT" ? sig.chandelierShortStop4h : sig.chandelierStop4h;
+    let venueTag = `C_RT=${costGuard.estimatedRoundTripCostPct}%`;
+    if (venue.id === "OKX_EUROPE_SPOT" && side === "LONG" && params.okxCatalog) {
+      const okxCheck = OkxPaperTwinAdapter.verifyPreTrade({ symbol: sym, notionalUsd: guarded.notionalUsd, stopPriceUsd: finalStopUsd, instrument: params.okxCatalog.get(sym), orderbook: params.okxOrderbooks?.get(sym) ?? null });
+      if (!okxCheck.allowed) { reject("vérification OKX Europe", okxCheck.reason!); continue; }
+      if (okxCheck.antiDust?.roundedStopUsd) finalStopUsd = okxCheck.antiDust.roundedStopUsd;
+      venueTag = `OKX ${okxCheck.instId} C_RT=${okxCheck.cost!.roundTripCostPct}%`;
+    }
+    try {
+      const res = executePaperOrder(db, {
+        clientRequestId: `AI_${dec.action}_${sym}_${Math.floor(Date.now() / 300_000)}`, assetKey: sig.assetKey, symbol: sig.symbol, side: dec.action, orderType: "MARKET",
+        notionalUsd: guarded.notionalUsd, currentPriceUsd: sig.priceUsd, halfSpreadBps: costGuard.spreadPct * 50, advUsd: sig.quoteVolume24hUsd, dailyVol: sig.atr4hPct * 0.0155,
+        stopLossUsd: finalStopUsd, regime: aiOut.regime_assessment, riskProfile: "CONVEXITY",
+        rationale: `[IA ${brainUsed} • ${dec.action} ${guarded.reason} • ${sizing.reason} • ${venueTag}] ${dec.quant_reason}`.slice(0, 480),
+      });
+      ordersExecuted++; actionsExecuted.push(res.message);
+    } catch (err) {
+      reject("refus du moteur papier", `${dec.action} ${sym} bloqué : ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return { actionsExecuted, ordersExecuted };
