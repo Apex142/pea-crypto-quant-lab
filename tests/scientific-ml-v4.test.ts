@@ -180,15 +180,15 @@ describe("Scientific Quant ML v4 (Codex + Antigravity 20/20 Upgrade)", () => {
       sigBySym: new Map([["SOL", sig104]]),
     });
     // At +1.0R (~+4%), trade breathes without premature clipping
-    expect(rEarly.actionsExecuted.some((a) => a.includes("Breakeven+Frais"))).toBe(false);
+    expect(rEarly.actionsExecuted.some((a) => a.includes("Trailing LONG") || a.includes("Breakeven"))).toBe(false);
 
     const r1 = applyMechanicalProfitLocks({
       db,
       now: new Date().toISOString(),
       regime: "ATTACK_MODERATE",
-      sigBySym: new Map([["SOL", { ...sig104, priceUsd: 107.2 }]]),
+      sigBySym: new Map([["SOL", { ...sig104, priceUsd: 109.0 }]]),
     });
-    expect(r1.actionsExecuted.some((a) => a.includes("Breakeven+Frais"))).toBe(true);
+    expect(r1.actionsExecuted.some((a) => a.includes("Trailing LONG"))).toBe(true);
     const after1 = getPaperPortfolioProjection(db).positions[0];
     expect(after1.stopLossUsd!).toBeGreaterThan(100.3);
 

@@ -16,6 +16,7 @@ export interface Operational30DayTracker {
   maxDrawdownPct: number;
   readinessChecks: Array<{ label: string; passed: boolean; detail: string }>;
   verdict: "EN_VALIDATION_30J" | "VALIDATION_SIMULATION_OK" | "AJUSTEMENT_REQUIS";
+  verdictReason: string;
 }
 
 export function recordLiveEquitySnapshot(
@@ -86,6 +87,15 @@ export function compute30DayOperationalTracker(
     : maxDrawdownPct <= -15 || (trades.closedTrades >= 15 && profitUsd < 0 && (trades.profitFactor ?? 1) < 1)
     ? "AJUSTEMENT_REQUIS"
     : "EN_VALIDATION_30J";
+  const verdictReason = verdict === "VALIDATION_SIMULATION_OK"
+    ? "OBSERVATION SIMULÉE VALIDÉE — revue de stratégie requise"
+    : verdict === "AJUSTEMENT_REQUIS"
+    ? maxDrawdownPct <= -30
+      ? "AJUSTEMENT REQUIS (drawdown ≥ 30 %)"
+      : maxDrawdownPct <= -15
+      ? `AJUSTEMENT REQUIS (drawdown ${maxDrawdownPct.toFixed(1)} % ≤ −15 % — mode récupération actif)`
+      : `AJUSTEMENT REQUIS (Profit Factor ${(trades.profitFactor ?? 0).toFixed(2)}× < 1 sur ${trades.closedTrades} clôtures)`
+    : "EN COURS DE VALIDATION LIVE (30 jours)";
 
   return {
     startedAt,
@@ -99,5 +109,6 @@ export function compute30DayOperationalTracker(
     maxDrawdownPct,
     readinessChecks: checks,
     verdict,
+    verdictReason,
   };
 }

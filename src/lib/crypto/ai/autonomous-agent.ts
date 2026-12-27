@@ -96,7 +96,7 @@ export async function runAutonomousAiTradingCycle(
   if (blackSwanShock.severity !== "NONE") actionsExecuted.push(blackSwanShock.detail);
   const mlModel = trainOnlineMlModel(db, { replayedOnly: true });
   if (newlyEval > 0) {
-    emit("ml_train", `${newlyEval} observations rejouées sur 60 min · ML ${mlModel.promotionStatus}.`, 63);
+    emit("ml_train", `${newlyEval} observations rejouées sur 4 h · ML ${mlModel.promotionStatus}.`, 63);
   }
   const fngRow = db
     .prepare("SELECT value FROM crypto_macro_snapshots WHERE series_id = 'CRYPTO_FEAR_GREED' ORDER BY observed_at DESC LIMIT 1")

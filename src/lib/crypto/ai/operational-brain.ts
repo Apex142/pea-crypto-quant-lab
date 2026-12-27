@@ -20,12 +20,32 @@ export function isExternalBrain(brain:string):boolean {
 /** An AI review can narrate or challenge an already executed plan; it cannot edit its orders. */
 export async function appendAdvisoryReview(chain:TradingBrainChain,pref:PreferredBrain,ctx:BrainExecutionContext,output:AutonomousDecisionOutput):Promise<string|null> {
   if(pref==="QUANT" || (pref==="AUTO" && (ctx.analysisPriority??"routine")==="routine")) return null;
-  if(ctx.deadlineAtMs!==undefined&&ctx.deadlineAtMs-Date.now()<2000) return null;
+  if(ctx.deadlineAtMs!==undefined&&ctx.deadlineAtMs-Date.now()<2000) {
+    ctx.emit("ai_advisory_skip","Avis IA ignoré : budget temps cycle insuffisant (< 2 s).",96);
+    return null;
+  }
   try {
-    const deadline=Math.min(ctx.deadlineAtMs??Infinity,Date.now()+7500);
-    const result=await chain.execute(pref, {...ctx,advisoryOnly:true,deadlineAtMs:deadline,emit:(step,detail)=>ctx.emit(step,`Avis non exécutable : ${detail}`,96)});
-    if(!isExternalBrain(result.brainUsed)) return null;
-    output.self_critique=`${output.self_critique} | Avis IA non exécutable (${result.brainUsed}, dossier pré-exécution) : ${result.output.self_critique}`.slice(0,1200);
+    const budgetMs = pref === "GEMINI" ? 10_000 : 7_500;
+    const deadline = Math.min(ctx.deadlineAtMs ?? Infinity, Date.now() + budgetMs);
+    const priority = pref === "GEMINI" && (ctx.analysisPriority ?? "routine") === "routine" ? "priority" : ctx.analysisPriority;
+    const result = await chain.execute(pref, {
+      ...ctx,
+      advisoryOnly: true,
+      analysisPriority: priority,
+      deadlineAtMs: deadline,
+      emit: (step, detail) => ctx.emit(step, `Avis non exécutable : ${detail}`, 96),
+    });
+    if (!isExternalBrain(result.brainUsed)) {
+      const fallbackNote = result.output.self_critique.includes("|") ? result.output.self_critique.split("|").slice(1).join(" · ").trim() : "quota, cadence ou clé API indisponible";
+      ctx.emit("ai_advisory_skip", `Avis IA non reçu (${fallbackNote.slice(0, 140)}).`, 97);
+      return null;
+    }
+    output.self_critique = `${output.self_critique} | Avis IA non exécutable (${result.brainUsed}, dossier pré-exécution) : ${result.output.self_critique}`.slice(0, 1200);
+    ctx.emit("ai_advisory_done", `Avis IA reçu (${result.brainUsed}) — revue consultative ajoutée.`, 98);
     return result.brainUsed;
-  } catch {return null;}
+  } catch (err) {
+    const reason = err instanceof Error ? err.message.slice(0, 140) : "erreur réseau/timeout";
+    ctx.emit("ai_advisory_skip", `Avis IA indisponible : ${reason}.`, 97);
+    return null;
+  }
 }

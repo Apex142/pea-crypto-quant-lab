@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { withCryptoTransaction } from "../db/client";
 import { computeChopAndEfficiency } from "../quant/regime-chop-filter";
 import { computeMultiSpeedTsmomForecast } from "../quant/tsmom-forecast";
+import { computeEarlyBreakout15m } from "../quant/early-breakout";
 import { refreshDynamicBinanceUniverse } from "./binance-universe";
 
 export interface LiveTickerQuote {
@@ -39,6 +40,7 @@ export interface IntradayBreakoutSignal {
   return15mPct?: number;
   tsmomForecast4h?: number;
   choppiness14?: number; efficiencyRatio14?: number; isChopShieldActive?: boolean;
+  earlyBreakout15m?: boolean; isOverextended15m?: boolean;
   idiosyncraticAlpha?: number; oiChange4hPct?: number | null;
   squeezeState?: "SHORT_SQUEEZE_FUEL" | "LONG_CROWD_TRAP" | "CAPITULATION_FLUSH" | "NEUTRAL";
   action: "BUY_BREAKOUT" | "SHORT_BREAKDOWN" | "HOLD_STRONG" | "WATCH" | "AVOID";
@@ -114,8 +116,8 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
       hasCompleteHistory: false, action: "AVOID", reason: "Historique 4h/1h/15m insuffisant ou timeout.",
     };
   }
-  const closes4 = k4.map((c) => Number(c[4])); const highs4 = k4.map((c) => Number(c[2])); const lows4 = k4.map((c) => Number(c[3]));
-  let rsi15m = 50; let aboveVwap15m = q.change24hPct >= 0; let return15mPct = 0;
+  const closes4 = k4.map((c) => Number(c[4])), highs4 = k4.map((c) => Number(c[2])), lows4 = k4.map((c) => Number(c[3]));
+  let rsi15m = 50, aboveVwap15m = q.change24hPct >= 0, return15mPct = 0;
   if (k15.length >= 20) {
     const c15 = k15.map((c) => Number(c[4]));
     const last15 = c15[c15.length - 1] ?? q.priceUsd; const prev15 = c15[c15.length - 2] ?? last15;
@@ -138,17 +140,13 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
 
   const chopMetrics = computeChopAndEfficiency(k4.map((c) => ({ high: Number(c[2]), low: Number(c[3]), close: Number(c[4]) })));
   const tsmomForecast4h = computeMultiSpeedTsmomForecast({ closes: closes4, horizons: [10, 30, 60] }).forecast;
-
+  const early15m = computeEarlyBreakout15m(k15, q.priceUsd);
   let ema50 = closes4[0] ?? q.priceUsd;
   for (let i = 1; i < closes4.length; i++) ema50 = closes4[i] * (2 / 51) + ema50 * (49 / 51);
-
   let atr = 0; const atrStart = Math.max(1, closes4.length - 14);
-  for (let i = atrStart; i < closes4.length; i++) {
-    atr += Math.max(highs4[i] - lows4[i], Math.abs(highs4[i] - closes4[i - 1]), Math.abs(lows4[i] - closes4[i - 1]));
-  }
+  for (let i = atrStart; i < closes4.length; i++) atr += Math.max(highs4[i] - lows4[i], Math.abs(highs4[i] - closes4[i - 1]), Math.abs(lows4[i] - closes4[i - 1]));
   atr /= Math.max(1, closes4.length - atrStart);
   const atr4hPct = q.priceUsd > 0 ? (atr / q.priceUsd) * 100 : 3;
-
   const donchianHigh20 = highs4.slice(-20).length ? Math.max(...highs4.slice(-20)) : q.high24h;
   const donchianLow20 = lows4.slice(-20).length ? Math.min(...lows4.slice(-20)) : q.low24h;
   const chandelierStop4h = Math.max(q.priceUsd * 0.78, Math.min(q.priceUsd * 0.96, Math.max(...highs4.slice(-22)) - 2.6 * atr));
@@ -167,8 +165,8 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
   const breakout4h = q.priceUsd >= donchianHigh20 * 0.995;
   const breakdown4h = q.priceUsd <= donchianLow20 * 1.005;
   const score = Math.min(100, Math.max(0, Math.round(
-    (aboveEma50_4h ? 22 : 0) + (aboveVwap15m ? 14 : 0) + (breakout4h ? 24 : 0) +
-    Math.min(18, Math.max(0, (rvol1h - 0.8) * 14)) + Math.min(14, Math.max(0, q.change24hPct * 1.6)) + (rsi15m >= 52 && rsi15m <= 74 ? 8 : 0)
+    (aboveEma50_4h ? 22 : 0) + (aboveVwap15m ? 14 : 0) + (breakout4h ? 24 : early15m.earlyBreakout15m ? 18 : 0) +
+    Math.min(18, Math.max(0, (rvol1h - 0.8) * 14)) + Math.min(14, Math.max(0, q.change24hPct * 1.6)) + (rsi15m >= 52 && rsi15m <= 74 ? 8 : 0) - (early15m.isOverextended15m ? 14 : 0)
   )));
   const shortScore = Math.min(100, Math.max(0, Math.round(
     (!aboveEma50_4h ? 24 : 0) + (!aboveVwap15m ? 16 : 0) + (breakdown4h ? 22 : 0) +
@@ -178,8 +176,8 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
   let action: IntradayBreakoutSignal["action"] = "WATCH"; let reason = "En attente d'un signal propre 15m/1h/4h.";
   if (q.quoteVolume24hUsd < 1_000_000 || k4.length < 65) {
     action = "AVOID"; reason = k4.length < 65 ? "Listing trop récent (< 65 bougies 4h) — exclu par sécurité." : "Liquidité 24h < 1 M$ (risque de slippage excessif).";
-  } else if (aboveEma50_4h && aboveVwap15m && (breakout4h || score >= 62) && rvol1h >= 1.15 && q.change24hPct < 28) {
-    action = "BUY_BREAKOUT"; reason = `LONG 15m/4h : au-dessus EMA50 & VWAP 15m, RVOL ${rvol1h.toFixed(2)}×, RSI15m ${rsi15m} (stop ${chandelierStop4h.toPrecision(5)} $).`;
+  } else if (aboveEma50_4h && aboveVwap15m && !early15m.isOverextended15m && (breakout4h || early15m.earlyBreakout15m || score >= 62) && (rvol1h >= 1.15 || early15m.earlyBreakout15m)) {
+    action = "BUY_BREAKOUT"; reason = `LONG 15m/4h : ${early15m.earlyBreakout15m ? "cassure précoce 4h/15m, " : ""}au-dessus EMA50 & VWAP 15m, RVOL ${rvol1h.toFixed(2)}×, RSI15m ${rsi15m} (stop ${chandelierStop4h.toPrecision(5)} $).`;
   } else if (!aboveEma50_4h && !aboveVwap15m && (breakdown4h || shortScore >= 58) && q.change24hPct <= -2.2) {
     action = "SHORT_BREAKDOWN"; reason = `SHORT 15m/4h : sous EMA50 & VWAP 15m (${q.change24hPct.toFixed(1)} %/24h, RSI15m ${rsi15m}), stop short à ${chandelierShortStop4h.toPrecision(5)} $.`;
   } else if (aboveEma50_4h && q.change24hPct >= 2.5) {
@@ -194,6 +192,6 @@ export async function analyzeIntradayCandidate(q: LiveTickerQuote): Promise<Intr
     chandelierShortStop4h: Number(chandelierShortStop4h.toPrecision(6)), explosiveScore: score,
     shortScore, takerBuyPressure, return15mPct, tsmomForecast4h,
     choppiness14: chopMetrics.choppiness14, efficiencyRatio14: chopMetrics.efficiencyRatio14,
-    isChopShieldActive: chopMetrics.isChopShieldActive, hasCompleteHistory: k4.length >= 65, action, reason,
+    isChopShieldActive: chopMetrics.isChopShieldActive, earlyBreakout15m: early15m.earlyBreakout15m, isOverextended15m: early15m.isOverextended15m, hasCompleteHistory: k4.length >= 65, action, reason,
   };
 }

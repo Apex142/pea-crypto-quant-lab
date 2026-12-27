@@ -4,9 +4,10 @@ import type { LiveTickerQuote } from "./binance-scanner";
 
 const EXCLUDED_BASE_ASSETS = new Set([
   "USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "USDE", "USD1", "RLUSD", "XUSD", "BFUSD",
-  "PYUSD", "USDS", "USTC", "EUR", "AEUR", "EURI", "GBP", "TRY", "BRL", "ARS", "PLN", "RON",
+  "PYUSD", "USDS", "USTC", "RWUSD", "U", "USD0", "USDY", "EUR", "AEUR", "EURI", "GBP", "TRY", "BRL", "ARS", "PLN", "RON",
   "WBTC", "WETH", "WBETH", "STETH", "BNSOL", "PAXG", "XAUT",
-  "SOXLB", "SPCXB", "TSLAB", "NVDAB", "NVDAX", "AAPLX", "MSTRB", "COINB", "QQQB", "SPYB", "AMZNB", "METAB",
+  "SOXLB", "SOXSB", "SPCXB", "TSLAB", "NVDAB", "NVDAX", "AAPLX", "MSTRB", "COINB", "QQQB", "SPYB", "AMZNB", "METAB",
+  "EWYB", "ORCLB", "QNTB",
   "PORTO", "LAZIO", "SANTOS", "ALPINE", "ACM", "BAR", "PSG", "CITY", "ASR", "JUV", "OG", "ATM", "INTER",
 ]);
 
@@ -24,6 +25,12 @@ interface RawBinance24hTicker {
   lowPrice: string;
   quoteVolume: string;
   count?: number;
+}
+
+export function isUsdPeggedStablecoin(priceUsd: number, high24h: number, low24h: number): boolean {
+  if (!Number.isFinite(priceUsd) || !Number.isFinite(high24h) || !Number.isFinite(low24h) || low24h <= 0) return false;
+  const rangePct = ((high24h - low24h) / low24h) * 100;
+  return priceUsd >= 0.97 && priceUsd <= 1.03 && rangePct < 0.8;
 }
 
 export function isInstitutionalSpotUsdtSymbol(binanceSymbol: string, quoteVolUsd: number, tradeCount: number): boolean {
@@ -94,7 +101,7 @@ export async function refreshDynamicBinanceUniverse(db: Database.Database): Prom
 
     const existing = byBinance.get(symPair);
     const isProtected = Boolean(existing && protectedKeys.has(existing.asset_key));
-    if (!isProtected && !isInstitutionalSpotUsdtSymbol(symPair, qVol, trades24h)) continue;
+    if (!isProtected && (!isInstitutionalSpotUsdtSymbol(symPair, qVol, trades24h) || isUsdPeggedStablecoin(price, hi, lo))) continue;
 
     const base = existing?.symbol ?? symPair.slice(0, -4);
     const assetKey = existing?.asset_key ?? `binance:${base.toLowerCase()}:spot:-`;

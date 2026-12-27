@@ -4,18 +4,18 @@ import { replayDirectionalSetup, replayMaturedMlExperiences, type MarketReplayPl
 import { selectDeepScanQuotes } from "../src/lib/crypto/execution/scan-selection";
 import { trainOnlineMlModel } from "../src/lib/crypto/quant/online-ml";
 
-const now = Date.parse("2026-12-15T12:00:00Z");
+const now = Date.parse("2026-12-15T14:00:00Z");
 const created = "2026-12-15T08:13:27.000Z";
-const first = Date.parse("2026-12-15T08:14:00Z");
+const first = Date.parse("2026-12-15T08:15:00Z");
 const setup = { stopUsd: 96, costPct: 0.4, signaled: true };
 
 function bars({ stopped = false, missing = false } = {}) {
-  const rows = Array.from({ length: 60 }, (_, i) => {
-    const ts = first + i * 60_000;
+  const rows = Array.from({ length: 48 }, (_, i) => {
+    const ts = first + i * 300_000;
     const gap = stopped && i === 2;
-    const close = i === 59 ? 110 : gap ? 93 : 100;
+    const close = i === 47 ? 110 : gap ? 93 : 100;
     const open = gap ? 93 : 100;
-    return [ts, String(open), String(Math.max(open, close) + 1), String(open - 1), String(close), "10", ts + 59_999];
+    return [ts, String(open), String(Math.max(open, close) + 1), String(open - 1), String(close), "10", ts + 299_999];
   });
   if (missing) rows.splice(4, 1);
   return rows;
@@ -47,16 +47,17 @@ describe("Causal crypto opportunity learning", () => {
         const params = new URL(String(url)).searchParams;
         const symbol = params.get("symbol");
         expect(params.get("startTime")).toBe(String(first));
-        expect(params.get("limit")).toBe("60");
+        expect(params.get("interval")).toBe("5m");
+        expect(params.get("limit")).toBe("48");
         return Response.json(bars({ stopped: symbol === "SOLUSDT", missing: symbol === "BNBUSDT" }));
       });
       expect(await replayMaturedMlExperiences(db, now, fetchBars)).toBe(3);
       expect(db.prepare(`SELECT symbol, mistake_type, evaluated_at FROM paper_ml_experiences ORDER BY symbol`).all())
         .toEqual([
           { symbol: "BNB", mistake_type: null, evaluated_at: null },
-          { symbol: "BTC", mistake_type: "MISSED_PUMP", evaluated_at: "2026-12-15T09:14:00.000Z" },
-          { symbol: "ETH", mistake_type: "BLOCKED_OPPORTUNITY", evaluated_at: "2026-12-15T09:14:00.000Z" },
-          { symbol: "SOL", mistake_type: "NONE", evaluated_at: "2026-12-15T09:14:00.000Z" },
+          { symbol: "BTC", mistake_type: "MISSED_PUMP", evaluated_at: "2026-12-15T12:15:00.000Z" },
+          { symbol: "ETH", mistake_type: "BLOCKED_OPPORTUNITY", evaluated_at: "2026-12-15T12:15:00.000Z" },
+          { symbol: "SOL", mistake_type: "NONE", evaluated_at: "2026-12-15T12:15:00.000Z" },
         ]);
       expect(await replayMaturedMlExperiences(db, now + 60_000, fetchBars)).toBe(0);
       expect(fetchBars).toHaveBeenCalledTimes(4);
@@ -84,8 +85,8 @@ describe("Causal crypto opportunity learning", () => {
       high24h: 105, low24h: 95, range24hPct: 10,
     }));
     const selected = selectDeepScanQuotes(quotes, new Set(["35"]), new Map([["34", 3.9]]), now);
-    expect(selected).toHaveLength(24);
-    expect(new Set(selected.map((q) => q.assetKey)).size).toBe(24);
+    expect(selected).toHaveLength(30);
+    expect(new Set(selected.map((q) => q.assetKey)).size).toBe(30);
     expect(selected.map((q) => q.assetKey)).toContain("34");
     expect(selected[0].assetKey).toBe("35");
     expect(selected.filter((q) => q.change24hPct < 0).length).toBeGreaterThan(4);

@@ -1,7 +1,7 @@
 import type { IntradayBreakoutSignal, LiveTickerQuote } from "./binance-scanner";
 
 const ANCHORS = new Set(["BTC", "ETH", "SOL", "BNB"]);
-const DEEP_SCAN_LIMIT = 24;
+const DEEP_SCAN_LIMIT = 30;
 
 export function selectDeepScanQuotes(quotes: LiveTickerQuote[], heldKeys: Set<string>,
   impulses: ReadonlyMap<string, number>, nowMs: number): LiveTickerQuote[] {
@@ -19,9 +19,10 @@ export function selectDeepScanQuotes(quotes: LiveTickerQuote[], heldKeys: Set<st
   const directionalScore = (q: LiveTickerQuote, sign: 1 | -1) => {
     const impulse = impulses.get(q.assetKey) ?? 0;
     const nearExtreme = sign === 1 ? q.priceUsd >= q.high24h * 0.985 : q.priceUsd <= q.low24h * 1.015;
+    const earlyZone = sign === 1 && q.change24hPct >= 2 && q.change24hPct <= 14 ? 4 : 0;
     const dailyTrend = Math.max(-8, Math.min(12, sign * q.change24hPct));
-    const lateMove = Math.max(0, sign * q.change24hPct - 18) * 0.35;
-    return 7 * Math.max(-4, Math.min(4, sign * impulse)) + dailyTrend - lateMove + (nearExtreme ? 3 : 0)
+    const lateMove = Math.max(0, sign * q.change24hPct - 20) * 0.35;
+    return 7 * Math.max(-4, Math.min(4, sign * impulse)) + dailyTrend + earlyZone - lateMove + (nearExtreme ? 3 : 0)
       + Math.log10(q.quoteVolume24hUsd / 1e6);
   };
   const long = [...liquid].sort((a, b) => directionalScore(b, 1) - directionalScore(a, 1));

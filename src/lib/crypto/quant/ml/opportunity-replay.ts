@@ -2,10 +2,11 @@ import type Database from "better-sqlite3";
 import { withCryptoTransaction } from "../../db/client";
 import type { EvaluatedExperienceRow } from "./experience-repo";
 
-const MINUTE_MS = 60_000;
-const HORIZON_MINUTES = 60;
-const MAX_AGE_MS = 48 * 60 * MINUTE_MS;
-const REPLAY_VERSION = "minute-stop-v1";
+const BAR_MS = 5 * 60_000;
+const HORIZON_BARS = 48;
+const HORIZON_MINUTES = 240;
+const MAX_AGE_MS = 72 * 60 * 60_000;
+const REPLAY_VERSION = "bar5m-stop-v2-4h";
 
 type Side = "LONG" | "SHORT";
 export type ReplaySetup = { stopUsd: number; costPct: number; signaled: boolean };
@@ -23,18 +24,18 @@ export type MarketReplayPlan = {
 type Bar = { open: number; high: number; low: number; close: number };
 type PendingReplay = { id: number; symbol: string; created_at: string; decision_action: string; features_json: string };
 
-function firstFullMinute(createdAt: string) {
-  return (Math.floor(Date.parse(createdAt) / MINUTE_MS) + 1) * MINUTE_MS;
+function firstFullBar(createdAt: string) {
+  return (Math.floor(Date.parse(createdAt) / BAR_MS) + 1) * BAR_MS;
 }
 
-function parseBars(raw: unknown, start: number, minutes: number): Array<Bar | undefined> {
-  const bars = Array<Bar | undefined>(minutes).fill(undefined);
+function parseBars(raw: unknown, start: number, count: number): Array<Bar | undefined> {
+  const bars = Array<Bar | undefined>(count).fill(undefined);
   if (!Array.isArray(raw)) return bars;
   for (const row of raw) {
     if (!Array.isArray(row)) continue;
     const ts = Number(row[0]);
-    const idx = (ts - start) / MINUTE_MS;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= minutes || Number(row[6]) !== ts + MINUTE_MS - 1) continue;
+    const idx = (ts - start) / BAR_MS;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= count || Number(row[6]) !== ts + BAR_MS - 1) continue;
     const [open, high, low, close] = row.slice(1, 5).map(Number);
     if ([open, high, low, close].every((v) => Number.isFinite(v) && v > 0) &&
       low <= Math.min(open, close) && high >= Math.max(open, close)) bars[idx] = { open, high, low, close };
@@ -57,7 +58,7 @@ export function replayDirectionalSetup(bars: Bar[], side: Side, setup: ReplaySet
 function explainReplay(row: PendingReplay, plan: MarketReplayPlan, bars: Bar[], long: number | null, short: number | null) {
   const action = row.decision_action;
   const describe = (type: string, text: string, value: number) => ({
-    type, note: `${text} ${row.symbol} (${value >= 0 ? "+" : ""}${value.toFixed(2)} % net simulé sur 60 min).`, value,
+    type, note: `${text} ${row.symbol} (${value >= 0 ? "+" : ""}${value.toFixed(2)} % net simulé sur 4 h).`, value,
   });
   if (action === "BUY" || action === "SHORT") {
     const net = action === "BUY" ? long : short;
@@ -87,9 +88,9 @@ function explainReplay(row: PendingReplay, plan: MarketReplayPlan, bars: Bar[], 
 
 /** Rebuild labels from a fixed market interval, including after a delayed or skipped worker run. */
 export async function replayMaturedMlExperiences(db: Database.Database, nowMs = Date.now(), fetchBars = fetch): Promise<number> {
-  const cutoff = new Date(nowMs - (HORIZON_MINUTES + 1) * MINUTE_MS).toISOString();
+  const cutoff = new Date(nowMs - (HORIZON_MINUTES + 5) * 60_000).toISOString();
   const oldest = new Date(nowMs - MAX_AGE_MS).toISOString();
-  const retryBefore = new Date(nowMs - 35 * MINUTE_MS).toISOString();
+  const retryBefore = new Date(nowMs - 35 * 60_000).toISOString();
   const rows = db.prepare(`SELECT id, symbol, created_at, decision_action, features_json FROM paper_ml_experiences
     WHERE evaluated_at IS NULL AND created_at BETWEEN ? AND ?
     AND CASE WHEN json_valid(features_json) THEN json_type(features_json, '$._replayPlan') = 'object'
@@ -99,9 +100,9 @@ export async function replayMaturedMlExperiences(db: Database.Database, nowMs = 
   for (const row of rows) {
     const plan = JSON.parse(row.features_json)._replayPlan as MarketReplayPlan;
     if (!/^[A-Z\d]{1,20}USDT$/.test(plan.binanceSymbol)) continue;
-    const first = firstFullMinute(row.created_at);
-    const last = first + HORIZON_MINUTES * MINUTE_MS;
-    const key = `${plan.binanceSymbol}:${Math.floor(first / (6 * HORIZON_MINUTES * MINUTE_MS))}`;
+    const first = firstFullBar(row.created_at);
+    const last = first + HORIZON_BARS * BAR_MS;
+    const key = `${plan.binanceSymbol}:${Math.floor(first / (6 * HORIZON_BARS * BAR_MS))}`;
     const window = windows.get(key);
     if (window) {
       window.last = last;
@@ -111,17 +112,17 @@ export async function replayMaturedMlExperiences(db: Database.Database, nowMs = 
   if (!windows.size) return 0;
   const signal = AbortSignal.timeout(4500);
   const evaluated = await Promise.all([...windows.values()].map(async (window) => {
-    const minutes = (window.last - window.first) / MINUTE_MS;
-    const qs = new URLSearchParams({ symbol: window.rows[0].plan.binanceSymbol, interval: "1m",
-      startTime: String(window.first), endTime: String(window.last - 1), limit: String(minutes) });
+    const barCount = (window.last - window.first) / BAR_MS;
+    const qs = new URLSearchParams({ symbol: window.rows[0].plan.binanceSymbol, interval: "5m",
+      startTime: String(window.first), endTime: String(window.last - 1), limit: String(barCount) });
     try {
       const res = await fetchBars(`https://data-api.binance.vision/api/v3/klines?${qs}`, { signal });
       if (!res.ok) return [];
-      const bars = parseBars(await res.json(), window.first, minutes);
+      const bars = parseBars(await res.json(), window.first, barCount);
       return window.rows.flatMap(({ row, plan, first }) => {
-        const offset = (first - window.first) / MINUTE_MS;
-        const path = bars.slice(offset, offset + HORIZON_MINUTES);
-        if (path.length !== HORIZON_MINUTES || !path.every((bar): bar is Bar => bar !== undefined)) return [];
+        const offset = (first - window.first) / BAR_MS;
+        const path = bars.slice(offset, offset + HORIZON_BARS);
+        if (path.length !== HORIZON_BARS || !path.every((bar): bar is Bar => bar !== undefined)) return [];
         const close = path[path.length - 1].close;
         const gross = (close / path[0].open - 1) * 100;
         const long = replayDirectionalSetup(path, "LONG", plan.long);
@@ -129,7 +130,7 @@ export async function replayMaturedMlExperiences(db: Database.Database, nowMs = 
         const lesson = explainReplay(row, plan, path, long, short);
         const features = { ...JSON.parse(row.features_json), _labelEligible: true, _labelHorizonMinutes: HORIZON_MINUTES,
           _replayResult: { version: REPLAY_VERSION, long, short, lessonNetPct: lesson.value } };
-        return [{ row, close, gross, lesson, features, endedAt: new Date(first + HORIZON_MINUTES * MINUTE_MS).toISOString() }];
+        return [{ row, close, gross, lesson, features, endedAt: new Date(first + HORIZON_BARS * BAR_MS).toISOString() }];
       });
     } catch { return []; }
   }));

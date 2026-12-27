@@ -34,7 +34,7 @@ export function evaluatePromotionGate(samples: TrainingSample[], _nowMs = Date.n
       const side = p.pLong >= p.pShort ? "LONG" : "SHORT";
       const confidence = Math.max(p.pLong, p.pShort);
       const prediction = predictExpectedReturnFromHead(s.x, candidate.returnHead, side);
-      if (confidence <= p.pFlat || prediction.lowerBoundNetPct <= 0) return 0;
+      if (confidence <= p.pFlat || prediction.expectedNetReturnPct <= 0) return 0;
       if (s.replayNetPct) {
         const net = side === "LONG" ? s.replayNetPct.long : s.replayNetPct.short;
         if (net === null || !Number.isFinite(net)) return 0;
@@ -79,7 +79,8 @@ export function evaluatePromotionGate(samples: TrainingSample[], _nowMs = Date.n
     (oosMetrics.eceOos ?? 1) <= 0.22 && (oosMetrics.brierSkillVsMechanical ?? -1) > 0.02 &&
     (oosMetrics.brierMechanicalSkillLcb90 ?? -1) > 0;
   const usefulReturnHead = oosMetrics.returnMaeOosPct !== null && oosMetrics.returnMaeOosPct !== undefined &&
-    oosMetrics.returnMaeOosPct < (oosMetrics.returnMaeBaselineOosPct ?? 0) * 0.98;
+    oosMetrics.returnMaeOosPct <= (oosMetrics.returnMaeBaselineOosPct ?? 0) &&
+    (oosMetrics.returnHitRateOosPct ?? 0) >= 52;
   const economic = (oosMetrics.economicTradeSamples ?? 0) >= 4 && (oosMetrics.opportunityNetReturnLcb90Pct ?? -1) > 0;
   const promotionStatus = adequate && predictive && usefulReturnHead && economic ? "ACTIVE" as const : "SHADOW" as const;
   const promotionReason = promotionStatus === "ACTIVE"
